@@ -14,7 +14,7 @@ import numpy as np
 
 from app.core.codes import Weekday
 from app.services.timetable_layout import (
-    Box, RecognizedClass, TextLine, TRUNCATED_PENALTY, split_block_text,
+    Box, RecognizedClass, TextLine, block_confidence, split_block_text,
 )
 
 DARK = 110               # 표 선(검은색) 밝기 기준
@@ -135,7 +135,7 @@ def recognize_table(rgb: np.ndarray, read_crops, clean_canvas, text_bands) -> li
             lines = cell_lines.get((r, c), [])  # 위→아래: 과목명, 강의실, 교수명(안 씀)
             name, building, room, truncated = split_block_text(lines[:2]) if lines else (None, None, None, False)
             key = re.sub(r"\s+", "", name or "")
-            conf = min((ln.score for ln in lines[:2]), default=0.0) * (TRUNCATED_PENALTY if truncated else 1)
+            conf = block_confidence(lines[:2], truncated) if lines else 0.0
             start, end = row_time[r]
             if current and key and start - current[2] <= 15 and (
                     SequenceMatcher(None, key, current[0]).ratio() >= SIMILAR or (room and room == current[5])):

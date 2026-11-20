@@ -99,3 +99,14 @@ def test_fix_one_seven_uses_glyph_width():
     canvas[5:25, 42:49] = 0   # 좁은 글자 = 1
     assert fix_one_seven(canvas, Box(0, 0, 60, 30), "771") == "171"
     assert fix_one_seven(canvas, Box(0, 0, 60, 30), "12") == "12"  # 글자 수가 다르면 그대로
+
+
+def test_block_confidence_lifts_valid_room_line():
+    from app.services.timetable_layout import block_confidence
+    ok = [TextLine("인공지능", 0.99, 38), TextLine("19-110,11", 0.33, 32)]
+    assert block_confidence(ok) == 0.67               # 0.5 + 0.5 × 0.33
+    odd = [TextLine("인공지능", 0.99, 38), TextLine("99?x1", 0.33, 32)]
+    assert block_confidence(odd) == 0.33              # 형식이 안 맞으면 원래 점수
+    memo = [TextLine("근로", 0.9, 38), TextLine("버팀", 0.1, 30)]
+    assert block_confidence(memo) == 0.9              # 메모 줄은 빼고
+    assert block_confidence([TextLine("UOS커리...", 0.8, 38)], truncated=True) == 0.56

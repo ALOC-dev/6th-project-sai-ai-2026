@@ -106,24 +106,58 @@ def _is_room_start(text: str) -> bool:
     return bool(_ROOM_NUMBER_START.match(text) or _ROOM_NAME_START.match(text))
 
 
+def _name_cut(lines: list[TextLine]) -> tuple[list[TextLine], int]:
+    """빈 줄을 뺀 줄 목록과, 과목명 줄이 끝나는 위치(그 뒤는 강의실·메모 줄)."""
+    kept = [ln for ln in lines if ln.text.strip()]
+    if not kept:
+        return kept, 0
+    tallest = max(ln.height for ln in kept)
+    for i, ln in enumerate(kept):
+        if i == 0:
+            continue
+        small = tallest > 0 and ln.height < SMALL_TEXT_RATIO * tallest
+        if small or _is_room_start(ln.text):
+            return kept, i
+    return kept, len(kept)
+
+
+ROOM_SCORE_FLOOR = 0.5  # 형식이 맞는 강의실 줄의 점수 하한 (0.5 + 0.5 × 원래 점수)
+
+
+def block_confidence(lines: list[TextLine], truncated: bool = False) -> float:
+    """수업 하나의 신뢰도 0~1.
+
+    - 과목명 줄: OCR 점수의 최솟값 (글자를 틀리게 읽으면 여기서 낮게 나온다)
+    - 강의실 줄: 숫자·쉼표 줄은 맞게 읽어도 모델 점수가 0.3~0.8로 낮게 나온다.
+      건물 번호(또는 건물 이름)로 시작하는 정상 형식이면 0.5 + 0.5 × 점수로 올려 준다.
+      형식이 안 맞으면 원래 점수. 메모 줄("버팀")은 넣지 않는다.
+    - 둘 중 낮은 값. 잘린 과목명이면 × 0.7
+    """
+    kept, cut = _name_cut(lines)
+    if not kept or cut == 0:
+        return 0.0
+    conf = min(ln.score for ln in kept[:cut])
+    aux = kept[cut:]
+    if aux:
+        building, room = parse_room("".join(ln.text.strip() for ln in aux))
+        if room is not None:
+            raw = min(ln.score for ln in aux)
+            room_conf = ROOM_SCORE_FLOOR + (1 - ROOM_SCORE_FLOOR) * raw if building else raw
+            conf = min(conf, room_conf)
+    if truncated:
+        conf *= TRUNCATED_PENALTY
+    return round(conf, 2)
+
+
 def split_block_text(lines: list[TextLine]) -> tuple[str | None, str | None, str | None, bool]:
     """블록 글자 줄(위→아래) → (과목명, 건물명, 강의실, 과목명이 잘렸는지).
 
     과목명은 위쪽의 큰 글자 줄들. 작은 글자 줄이나 강의실 모양 줄부터는 보조 줄로 본다.
     한글 과목명은 블록 폭에서 줄이 끊기므로 공백 없이 붙인다 (BE도 공백을 지우고 비교).
     """
-    kept = [ln for ln in lines if ln.text.strip()]
+    kept, cut = _name_cut(lines)
     if not kept:
         return None, None, None, False
-    tallest = max(ln.height for ln in kept)
-    cut = len(kept)
-    for i, ln in enumerate(kept):
-        if i == 0:
-            continue
-        small = tallest > 0 and ln.height < SMALL_TEXT_RATIO * tallest
-        if small or _is_room_start(ln.text):
-            cut = i
-            break
     name = "".join(ln.text.strip() for ln in kept[:cut])
     truncated = bool(_ELLIPSIS.search(name))
     name = _ELLIPSIS.sub("", name).strip() or None
@@ -180,11 +214,7 @@ def to_classes(blocks: list[Block], columns: list[DayColumn], marks: list[HourMa
         end = _snap((block.box.bottom - b) / a)
         if end - start < MIN_CLASS_MINUTES or start < 0 or end > 24 * 60:
             continue
-        scores = [ln.score for ln in block.lines if ln.text.strip()]
-        confidence = min(scores) if scores else 0.0
-        if truncated:
-            confidence *= TRUNCATED_PENALTY
-        confidence = round(confidence, 2)
+        confidence = block_confidence(block.lines, truncated)
         out.append(RecognizedClass(name, day, start, end, building, room, confidence))
     out.sort(key=lambda c: (list(Weekday).index(c.day_of_week), c.start_minutes))
     return out
