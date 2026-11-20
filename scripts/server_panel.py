@@ -1,6 +1,7 @@
 """로컬 서버 관리 창 (개발용).
 
-AI 서버(8000 가짜 카카오 / 8001 실제 카카오)와 테스트 페이지(5500)를 버튼으로 켜고 끈다.
+AI 서버(8000 가짜 카카오 / 8001 실제 카카오), 장소·루트 테스트 페이지(8090), 시간표 인식 페이지(8091)를
+버튼으로 켜고 끈다. (이 PC는 Windows가 TCP 5263~5762를 예약해 두어 예전 5500 포트는 열리지 않는다.)
 실행: scripts\\server_panel.bat 더블클릭, 또는 .venv\\Scripts\\python -m scripts.server_panel
 
 - 로그는 레포 폴더의 *.log 파일에 쌓인다 (gitignore 됨).
@@ -30,7 +31,8 @@ AI_SERVERS = {
     8000: {"label": "AI 서버 8000 (가짜 카카오)", "kakao": "mock"},
     8001: {"label": "AI 서버 8001 (실제 카카오)", "kakao": "real"},
 }
-TEST_PORT = 5500
+TEST_PORT = 8090
+TIMETABLE_PORT = 8091  # 시간표 인식 페이지 (같은 serve.py, timetable.html을 연다)
 
 # 이 창에서 띄운 프로세스 (아직 포트를 열기 전, 켜는 중일 때도 끌 수 있게)
 LAUNCHED: dict[int, subprocess.Popen] = {}
@@ -84,10 +86,10 @@ def start_ai(port: int) -> None:
     )
 
 
-def start_test_page(target_port: int) -> None:
-    log = open(REPO / f"serve-{TEST_PORT}.log", "ab")
-    LAUNCHED[TEST_PORT] = subprocess.Popen(
-        [str(VENV_PY), "serve.py", "--port", str(TEST_PORT), "--target", f"http://127.0.0.1:{target_port}"],
+def start_test_page(target_port: int, page_port: int = TEST_PORT) -> None:
+    log = open(REPO / f"serve-{page_port}.log", "ab")
+    LAUNCHED[page_port] = subprocess.Popen(
+        [str(VENV_PY), "serve.py", "--port", str(page_port), "--target", f"http://127.0.0.1:{target_port}"],
         cwd=TEST_WEB, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
     )
 
@@ -103,6 +105,7 @@ class Panel(tk.Tk):
         self.status_vars: dict[int, tk.StringVar] = {}
         self.test_target = tk.IntVar(value=8001)
         self.test_current_target: int | None = None
+        self.timetable_target: int | None = None
 
         frm = ttk.Frame(self, padding=12)
         frm.grid()
@@ -139,6 +142,21 @@ class Panel(tk.Tk):
         row += 1
         ttk.Separator(frm).grid(row=row, column=0, columnspan=5, sticky="ew", pady=8)
         row += 1
+        ttk.Label(frm, text=f"시간표 인식 페이지 ({TIMETABLE_PORT})", font=("", 10, "bold")).grid(row=row, column=0, sticky="w")
+        row += 1
+        var = tk.StringVar(value="확인 중…")
+        self.status_vars[TIMETABLE_PORT] = var
+        ttk.Label(frm, textvariable=var, width=48).grid(row=row, column=0, columnspan=2, sticky="w")
+        ttk.Button(frm, text="켜기", command=self.on_start_timetable).grid(row=row, column=2, padx=2)
+        ttk.Button(frm, text="끄기", command=lambda: self.on_stop(TIMETABLE_PORT)).grid(row=row, column=3, padx=2)
+        ttk.Button(frm, text="열기", command=lambda: webbrowser.open(f"http://127.0.0.1:{TIMETABLE_PORT}/timetable.html")).grid(row=row, column=4, padx=2)
+        row += 1
+        ttk.Label(frm, text="시간표 인식은 카카오를 안 써서 AI 서버 8000에 붙어요 (8000이 꺼져 있으면 8001)",
+                  foreground="#6b7280").grid(row=row, column=0, columnspan=5, sticky="w")
+
+        row += 1
+        ttk.Separator(frm).grid(row=row, column=0, columnspan=5, sticky="ew", pady=8)
+        row += 1
         ttk.Button(frm, text="전부 끄기", command=self.on_stop_all).grid(row=row, column=0, sticky="w")
         ttk.Label(frm, text="실제 카카오(8001)는 하루 무료 한도가 있어요", foreground="#a15c00").grid(row=row, column=1, columnspan=4, sticky="e")
 
@@ -168,6 +186,20 @@ class Panel(tk.Tk):
         if not port_open(target):
             messagebox.showwarning("AI 서버 꺼짐", f"연결할 AI 서버 {target}이 꺼져 있어요. 위에서 켜 주세요.")
 
+    def on_start_timetable(self) -> None:
+        if not (TEST_WEB / "timetable.html").exists():
+            messagebox.showerror("시간표 페이지 없음", f"{TEST_WEB / 'timetable.html'} 이 없어요.")
+            return
+        if port_open(TIMETABLE_PORT):
+            messagebox.showinfo("이미 켜져 있음", f"{TIMETABLE_PORT} 포트가 이미 켜져 있어요.")
+            return
+        target = 8000 if port_open(8000) or not port_open(8001) else 8001
+        start_test_page(target, TIMETABLE_PORT)
+        self.timetable_target = target
+        self.status_vars[TIMETABLE_PORT].set("켜는 중…")
+        if not port_open(target):
+            messagebox.showwarning("AI 서버 꺼짐", f"AI 서버 {target}이 꺼져 있어요. 위에서 켜 주세요.")
+
     def _launch_test(self, target: int) -> None:
         start_test_page(target)
         self.test_current_target = target
@@ -178,9 +210,11 @@ class Panel(tk.Tk):
         self.status_vars[port].set("끄는 중…" if n else "꺼짐")
         if port == TEST_PORT:
             self.test_current_target = None
+        if port == TIMETABLE_PORT:
+            self.timetable_target = None
 
     def on_stop_all(self) -> None:
-        for port in [TEST_PORT, *AI_SERVERS]:
+        for port in [TEST_PORT, TIMETABLE_PORT, *AI_SERVERS]:
             self.on_stop(port)
 
     # ---- 상태 표시 (2초마다)
@@ -204,6 +238,12 @@ class Panel(tk.Tk):
             )
         else:
             self.status_vars[TEST_PORT].set("● 꺼짐")
+        if port_open(TIMETABLE_PORT):
+            h = health(TIMETABLE_PORT)
+            target = self.timetable_target or "알 수 없음(밖에서 켬)"
+            self.status_vars[TIMETABLE_PORT].set(f"● 켜짐 → AI {target}" + ("" if h else " · 연결된 AI 서버 꺼짐"))
+        else:
+            self.status_vars[TIMETABLE_PORT].set("● 꺼짐")
         self.after(2000, self.refresh)
 
 

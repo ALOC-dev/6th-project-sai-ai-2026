@@ -300,8 +300,9 @@
   "local_run": {
     "8000": "평소 서버(mock): .venv/Scripts/uvicorn app.main:app --port 8000",
     "8001": "실제 카카오 서버: PowerShell $env:KAKAO_CLIENT=\"real\"; .venv/Scripts/uvicorn app.main:app --port 8001",
-    "5500": "테스트 페이지 C:/dev/test web/serve.py (--target http://127.0.0.1:8001, 생략 시 8000)",
-    "panel": "scripts/server_panel.bat (tkinter). 로그 uvicorn-<포트>.log, serve-5500.log"
+    "8090": "장소·루트 테스트 페이지 C:/dev/test web/serve.py --port 8090 (--target http://127.0.0.1:8001, 생략 시 8000). 5500은 Windows 예약 포트 범위(5263~5762)라 이 PC에서 안 열림 (11/20)",
+    "8091": "시간표 인식 테스트 페이지 (같은 serve.py, /timetable.html, AI 8000에 붙음)",
+    "panel": "scripts/server_panel.bat (tkinter). 8000·8001·8090·8091 켜고 끄기. 로그 uvicorn-<포트>.log, serve-<포트>.log"
   },
 
   "work_rules": [
