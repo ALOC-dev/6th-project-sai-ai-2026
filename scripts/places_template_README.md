@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | name | 필수 | 장소 이름 |
 | category | 필수 | STUDY, CAFE, RESTAURANT, REST, ENTERTAINMENT, WALK, SHOPPING, PLAY 중 1개 |
-| sub_type | 선택 | PC_BANG, NORAE_BANG, BOWLING (PLAY) / BOARD_GAME, ESCAPE_ROOM, EXHIBITION, CINEMA (ENTERTAINMENT). 해당 없으면 비움 |
+| sub_type | 선택 | PC_BANG, NORAE_BANG, BOWLING (PLAY) / BOARD_GAME, ESCAPE_ROOM, EXHIBITION, CINEMA, COMIC_CAFE (ENTERTAINMENT). 해당 없으면 비움 |
 | road_address | 필수 | 도로명주소. 좌표는 이 주소로 공공 주소 API에서 변환 |
 | price_min, price_max | 필수 | 1인 비용(원), 숫자만. 무료면 0 |
 | moods | 필수 | COZY, ROMANTIC, HIP, ENERGETIC, NOISY, SCARY, CALM 중 1~3개를 `\|`로 연결 (예: `CALM\|COZY`) |

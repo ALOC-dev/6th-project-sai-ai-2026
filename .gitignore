@@ -27,3 +27,6 @@ ai-server/
 
 # 서버 로그
 *.log
+
+# 시뮬레이션 결과
+sim_out/

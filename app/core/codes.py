@@ -34,6 +34,7 @@ class SubType(str, Enum):
     ESCAPE_ROOM = "ESCAPE_ROOM"
     EXHIBITION = "EXHIBITION"
     CINEMA = "CINEMA"
+    COMIC_CAFE = "COMIC_CAFE"  # 만화방·만화카페 (11/16 원기님 결정)
 
 
 class PlaceSource(str, Enum):

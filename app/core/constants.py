@@ -20,16 +20,28 @@ REROLL_LIMIT = 3  # 백엔드가 적용, AI는 참고만
 TRANSIT_WAIT_MINUTES = 10
 TRANSIT_SPEED_M_PER_MIN = 300  # 약 18km/h
 
-# 점수 가중치 w1~w5: 모두 같은 값으로 시작 (가이드 5.1)
-SCORE_WEIGHTS = {"mood": 1.0, "category": 1.0, "rating": 1.0, "price": 1.0, "distance": 1.0}
+# 점수 가중치 (가이드 5.1, 11/16 원기님 결정)
+# - mood: "틀". 다른 항을 모두 합쳐도 뒤집지 못하는 큰 값이라, 요청한 분위기에 더 많이 맞는 장소가 항상 먼저 온다.
+#   (나머지 항의 합은 약 -1.5~4.5 범위, 분위기 7개 중 1개 차이 = 100/7 ≈ 14)
+# - 카테고리는 하드 필터라 통과한 장소는 모두 1.
+# - 틀 안에서는 평점이 가장 크게(2.0), 가격·거리(1.0), 개인 선호(PREF_WEIGHT 0.5) 순.
+SCORE_WEIGHTS = {"mood": 100.0, "category": 1.0, "rating": 2.0, "price": 1.0, "distance": 1.0}
 DEFAULT_RATING = 3.0  # 평점이 없는 장소의 중립값
 
-# 개인 선호도 (가이드 5.3)
-PREF_SELECT = 3.0
+# 평점은 베이지안 평균으로 쓴다: 별점 RATING_PRIOR_COUNT개만큼 DEFAULT_RATING을 깔고 평균 (11/16 원기님 결정)
+# 별점이 적은 장소가 한두 개의 5점으로 튀지 않게 한다. API 응답의 rating은 실제 평균 그대로.
+RATING_PRIOR_COUNT = 5
+
+# 개인 선호도 (가이드 5.3, 11/16 원기님 결정 반영)
+# 별점이 가장 큰 비중: 별점 (r-3)x2 = -4~+4, 선택 +1, 리롤·미선택 -0.5
+PREF_SELECT = 1.0
 PREF_NOT_SELECTED = -0.5
 PREF_REROLL = -0.5
 PREF_ALPHA_K = 10  # alpha = n / (n + K)
-PREF_SCALE = 3.0  # 개인 점수를 tanh(score / PREF_SCALE)로 -1~1에 맞춤
+PREF_SCALE = 8.0  # 개인 점수를 tanh(score / PREF_SCALE)로 -1~1에 맞춤. 3이면 선택 두세 번에 포화돼서 올림
+# 개인 점수는 약하게: 최종 = 전체 점수 + PREF_WEIGHT x alpha x 개인(-1~1).
+# 틀(분위기·카테고리) 안에서 순서만 조금 바꾸도록 평점 가중치(2.0)보다 작게 둔다.
+PREF_WEIGHT = 0.5
 
 # 다음 수업 없는 날의 공강 끝 (11/13 잠정). 백엔드가 freeTimeEndAt으로 보내므로 참고용.
 NO_CLASS_END_HOUR = 19
@@ -70,6 +82,7 @@ SUBTYPE_RULES: dict[SubType, tuple[int, int, int]] = {
     SubType.ESCAPE_ROOM: (60, 90, 4),
     SubType.EXHIBITION: (40, 90, 4),
     SubType.CINEMA: (120, 150, 4),
+    SubType.COMIC_CAFE: (60, 150, 4),  # 11/16: BOARD_GAME과 같은 값
 }
 
 # 세부 유형이 속하는 카테고리. 장소 적재 시 맞는지 확인한다.
@@ -81,6 +94,7 @@ SUBTYPE_CATEGORY: dict[SubType, Category] = {
     SubType.ESCAPE_ROOM: Category.ENTERTAINMENT,
     SubType.EXHIBITION: Category.ENTERTAINMENT,
     SubType.CINEMA: Category.ENTERTAINMENT,
+    SubType.COMIC_CAFE: Category.ENTERTAINMENT,
 }
 
 # 루트 제목(title) 규칙용 표시 이름

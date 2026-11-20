@@ -1,0 +1,322 @@
+{
+  "_meta": {
+    "title": "사이(SAI) AI 서버 핵심 스펙",
+    "version": "2026-11-16",
+    "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
+    "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
+    "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
+  },
+
+  "project": {
+    "role": "공강 추천 앱 '사이'의 AI 서버. 백엔드(Spring)가 API로 요청 → AI가 계산해 응답. 앱(FE)과 직접 통신하지 않음",
+    "repos": {"ai": "ALOC-dev/6th-project-sai-ai-2026", "be": "ALOC-dev/6th-project-sai-server-2026", "fe": "ALOC-dev/6th-project-sai-client-2026"},
+    "schedule": {"main_features_and_integration": "2026-12-31", "erd_spec_alignment": "2026-11-26", "pm_report": "매주 수 22:00"},
+    "notion_docs": ["9주차 경로탐색 알고리즘", "백엔드서버와 api 명세 맞추기", "11/8·11/15 회의록 (제목으로 검색, 페이지 ID는 재가져오기마다 바뀜)"],
+    "out_of_scope_now": ["시간표 인식(OCR): BE와 명세 합의 전, 12/31 범위 밖"]
+  },
+
+  "tech": {
+    "stack": "Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2, httpx(async), numpy, pytest",
+    "json_case": "camelCase (alias_generator=to_camel, populate_by_name=True), 파이썬 내부 snake_case",
+    "null_policy": "응답 필드를 빼지 않고 값이 없으면 null",
+    "time_format": "시간대 표기 없는 KST ISO-8601 (2026-11-03T13:00:00)",
+    "error_body": {"code": "INVALID_INPUT", "message": "..."},
+    "auth": "health 제외 모든 요청은 X-Internal-Api-Key == env INTERNAL_API_KEY (secrets.compare_digest). 없거나 다르면 401 UNAUTHORIZED",
+    "latency": "BE가 동기 호출로 최대 10초 대기 → 요청 하나 10초 안에 (REQUEST_TIMEOUT 9s, KAKAO_TIMEOUT 3s)",
+    "response_mode": "JSON 한 번에 반환. 스트리밍 UI는 고도화 단계에서 검토 (11/10)",
+    "api_docs": "FastAPI /docs가 BE용 스키마 문서. 모델에 description 필수"
+  },
+
+  "secrets": {
+    "rule": "키·비밀번호를 코드·커밋·로그·문서에 절대 쓰지 않음. 환경변수만, .env는 .gitignore, .env.example에는 이름만",
+    "env": {
+      "KAKAO_REST_API_KEY": "카카오 길찾기·로컬 REST 키",
+      "INTERNAL_API_KEY": "BE↔AI 내부 인증 (양쪽 같은 값)",
+      "DATABASE_URL": "개발 sqlite:///./sai_ai.db, 운영 mysql+pymysql://<계정>@<호스트>:3306/sai_ai (JDBC 형식 아님)",
+      "SDSC_API_URL/SDSC_API_KEY": "소상공인 상가(상권)정보 API (좌표 찾기)",
+      "KAKAO_CLIENT": "mock(기본) / real",
+      "KAKAO_DAILY_LIMIT": "real 서버 프로세스당 하루 상한, 기본 300",
+      "VWORLD_API_KEY": "(선택) 법인 인증 필요해 지금은 안 씀"
+    }
+  },
+
+  "kakao": {
+    "storage_ban": "카카오 결과 저장·캐싱 금지(소요시간, 장소 검색 결과, 응답 좌표가 든 링크). Redis/DB 적재 코드 금지, 같은 요청 안 메모리 재사용만 허용 (데브톡 151653, 151435, 151594)",
+    "storable": "kakaoPlaceId와 그 ID로 만든 placeUrl만 저장 가능 (데브톡 152407)",
+    "place_source": "장소 데이터는 카카오가 아닌 자체 DB",
+    "transit": {
+      "endpoint": "GET https://dapi.kakao.com/v2/routing/publictraffic",
+      "header": "Authorization: KakaoAK {KAKAO_REST_API_KEY}",
+      "params": "start_x(경도), start_y(위도), end_x, end_y",
+      "response": "properties.landingURL; routes[i].properties.totalTime(초, 도보 포함)/totalDistance(m)/transfers/fare.value; routes[i].steps[].path.points는 [경도,위도] → 우리 응답은 [위도,경도]로 뒤집음; 노선명 steps[].properties.vehicles[].name; 경로 ID 없음",
+      "quota": "무료 하루 1,000건 (11/15 회의에서 그대로 쓰기로)"
+    },
+    "walk": "/v2/routing/walk, 경유지 최대 5개",
+    "failure": "타임아웃 짧게, 실패 시 그 후보만 건너뜀(경고 로그). 루트를 하나도 못 만들면 502",
+    "real_calls": "실제 호출은 테스트 페이지로 시험할 때만 (11/14). 평소 서버는 mock, 실제 서버는 따로 띄움",
+    "minimize": [
+      "장소 추천은 자체 DB만 → 0회",
+      "요청 안에서 후보·좌표 재사용, 같은 구간 1회만",
+      "800m 이하는 도보 추정",
+      "시간 안에 못 다녀오는 후보는 호출 전에 제외",
+      "요청당 최악 routeCount=3 6회, =1 2회, 보통 0~2회 (MAX_KAKAO_CALLS_PER_REQUEST=6)"
+    ]
+  },
+
+  "place_db": {
+    "name": "sai_ai (BE MySQL 안 별도 DB, 개발은 SQLite)",
+    "ownership": "장소·피드백 원본은 sai_ai (11/13). BE는 장소 정보를 AI 응답으로 받고 피드백은 /ai/v1/feedback으로 보냄. userId·requestId에 FK 없음",
+    "runtime": "서버 시작 시 장소 전체를 메모리에 올려 numpy로 거리·필터 계산. 순위는 저장하지 않고 요청마다 계산",
+    "tables": {
+      "places": "placeId(PK Long), name, categoryCode, subType?, latitude, longitude, roadAddress, priceMin, priceMax, capacity, stayMinMinutes?(장소별 덮어쓰기), kakaoPlaceId?, placeUrl?, ratingAvg, ratingCount, source(PUBLIC/MANUAL)",
+      "place_moods": "placeId, moodCode",
+      "place_hours": "placeId, dayOfWeek, openTime, closeTime",
+      "user_place_pref": "userId+placeId(PK), score, lastRecommendedAt, updatedAt (행동 있었던 장소만)",
+      "recommendation_shown": "requestId, placeId, routeOrder, isMain (미선택 감점·리롤용)",
+      "feedback_events": "id, userId, requestId, type, placeId, value, occurredAt (원본 로그)"
+    },
+    "import_rules": [
+      "입력: scripts/import_places.py + places_template.csv/README. 실제 CSV는 레포 밖 C:\\dev\\data\\places_filled.csv (커밋 안 함). 검사 --dry-run 후 --replace",
+      "좌표: 카카오 좌표 금지. 상가정보 API(도로명+건물번호 일치) → OpenStreetMap(건물번호까지 맞을 때) → CSV 직접 입력. 큰 부지(청량리역 등)는 직접 입력",
+      "영업시간 비우면 '항상 열림'이 되므로 빈 채 적재 금지(스크립트 거부). 항상 열린 곳은 '상시'",
+      "브레이크타임은 지금 형식(하루 1구간)에 못 담음 → memo. 하루 여러 구간 형식 제안 중"
+    ],
+    "current_data": "캠퍼스 주변 실제 장소 30곳 적재. 정보기술관 반경 2.5km 확장 작업 진행 중 (places/expand-2500m-plan-2026-11-16.md)"
+  },
+
+  "codes": {
+    "rule": "코드는 enum 한 곳(app/core/codes.py)에만 정의, 문자열로 흩뿌리지 않음",
+    "categories": ["STUDY", "CAFE", "RESTAURANT", "REST", "ENTERTAINMENT", "WALK", "SHOPPING", "PLAY"],
+    "moods": ["COZY", "ROMANTIC", "HIP", "ENERGETIC", "NOISY", "SCARY", "CALM"],
+    "mood_semantics": "'원한다' 가산점만. 원치 않는 분위기 제외 기능 없음",
+    "subTypes": {
+      "_note": "사용자는 고르지 않는 AI 내부용. PLAY·ENTERTAINMENT에만 있음. 있으면 체류·heavy는 세부 유형 값, 없으면 카테고리 값",
+      "PLAY": ["PC_BANG", "NORAE_BANG", "BOWLING"],
+      "ENTERTAINMENT": ["BOARD_GAME", "ESCAPE_ROOM", "EXHIBITION", "CINEMA", "COMIC_CAFE"]
+    },
+    "status": ["DONE", "PARTIAL", "NO_RESULT"],
+    "segmentType": ["MOVE", "STAY"],
+    "transportMode": ["WALK", "PUBLIC_TRANSIT"],
+    "pathSource": ["KAKAO", "ESTIMATE"],
+    "feedbackType": ["SELECT", "REROLL", "RATING"]
+  },
+
+  "flows": {
+    "recommend_tab": "조건 입력 → places → 장소 1곳 선택 → recommendations(routeCount=1, mainPlaceId)",
+    "chat_room": "조건 입력 → recommendations(routeCount=3, mainPlaceId=null, userIds=참여자 전원)",
+    "reroll": "기본 3회, 횟수 제한은 BE. AI는 excludePlaceIds를 빼기만 함"
+  },
+
+  "algorithm": {
+    "recommend_places": {
+      "hard_filter": [
+        "출발지 직선거리 ≤ maxDistance",
+        "요청 카테고리 중 하나 (점수 아닌 필터, 11/14)",
+        "priceMin ≤ maxPrice",
+        "공강 동안 영업 중",
+        "capacity ≥ headcount",
+        "직선 이동시간 + 최소 체류 ≤ T (returnToNextClass=true면 복귀 이동 포함)",
+        "excludePlaceIds에 없음"
+      ],
+      "score": "w1×분위기 일치 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리 + 개인 선호",
+      "ranking_frame": "11/16: 분위기 w1=100이라 어떤 항으로도 못 뒤집음 → ① 요청 분위기 더 많이 맞는 곳 ② 평점(w3=2, 베이지안 평균을 별1=0~별5=1로 환산) ③ 가격·거리(각 1) ④ 개인 선호(최대 ±0.5). 분위기 맞는 곳이 모자라면 덜 맞는 곳이 뒤에 붙음(빈 결과 방지)",
+      "output": "places 요청 상위 PLACE_LIST_COUNT, 루트 요청은 상위 CANDIDATE_COUNT를 build_routes로",
+      "estimate_for_filter": "800m 초과 구간 직선 이동시간 = TRANSIT_WAIT 10분 + 거리/300m·분 (잠정, 실측 보정 예정)"
+    },
+    "build_routes": {
+      "T": "(freeTimeEndAt − BUFFER) − freeTimeStartAt. returnToNextClass=false면 BUFFER=0",
+      "return_mode": {
+        "true": "루트 끝에 다음 수업 건물로 MOVE, 도착 ≤ freeTimeEndAt − 15분",
+        "false": "복귀 MOVE 없음, 마지막 STAY leaveAt ≤ freeTimeEndAt, returnAt=마지막 leaveAt, bufferMinutes=0",
+        "_status": "미구현. 코드는 아직 옛 규칙(end=null이면 마지막 장소에서 종료)"
+      },
+      "1_main_select": {
+        "routeCount_1": "mainPlaceId가 P1. DB에 없으면 404 PLACE_NOT_FOUND",
+        "routeCount_3": "서로 다른 카테고리에서 1곳씩 점수순 3곳. 카테고리 1~2개면 3개를 채우되 모두 메인 1곳",
+        "fallback": "메인이 시간·영업시간으로 실패하면 같은 카테고리 다음 후보로 교체. 카테고리끼리는 동시 계산"
+      },
+      "2_second_place": {
+        "time_rule": "남는시간 = T − 이동(출발→P1) − 최소체류(P1) − 이동(P1→도착); 남는시간 ≥ 1.3 × (도보시간(400m) + 최소체류(P2))",
+        "routeCount_1": "시간 식 AND heavy 규칙 모두 통과하면 항상 2곳, 하나라도 걸리면 1곳",
+        "routeCount_3": "카테고리 ≥3개일 때만, 통과한 루트 중 최대 1개를 50% 확률로 2곳",
+        "p2_pick": "P1 반경 400m 안 후보에서, 다른 루트 카테고리와 무관하게",
+        "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). 결과적으로 ENTERTAINMENT 세부 유형(heavy 4)은 어떤 장소와도 안 묶임",
+        "same_subtype_ban": "한 루트에 같은 subType 2곳 금지 (11/14). subType 없는 장소끼리(카페+카페)는 무관",
+        "recheck": "P2 고른 뒤 실제 이동시간으로 재확인, 안 맞으면 1곳으로",
+        "order": "출발지에 가까운 곳 먼저",
+        "seed": "난수 시드 = requestId (재현용)"
+      },
+      "3_travel_time": {
+        "walk": "직선 ≤ 800m: 직선×1.3 ÷ 75m/분, 카카오 호출 없음, pathSource=ESTIMATE, path는 2점",
+        "transit": "직선 > 800m: 카카오 대중교통, pathSource=KAKAO, path.points 그대로",
+        "p1_p2": "항상 도보 추정",
+        "dedupe": "같은 출발·도착 쌍은 요청 범위 dict로 1회, 독립 호출은 asyncio.gather"
+      },
+      "4_stay_allocation": "최소 체류 먼저(장소 stayMinMinutes → subType → 카테고리 순). 남는 시간은 STAY_WEIGHT 비율: 체류(i)=최소(i)+남는시간×w(i)/Σw. 최대 넘으면 다른 장소로, 둘 다 차면 복귀 여유로. 최소 못 채우면 루트 버리고 다음 후보",
+      "5_timeline": "MOVE → STAY → (MOVE → STAY) → (복귀 MOVE) 순으로 시각 부여 후 마감 확인",
+      "6_status": "routeCount=3: 3개 DONE, 1~2개 PARTIAL, 0개 NO_RESULT / routeCount=1: 1개 DONE, 0개 NO_RESULT / 카카오·서버 오류는 5xx(BE가 FAILED로 저장)"
+    },
+    "preference": {
+      "principle": "11/16: 요청에서 고른 옵션이 가장 중요, 사용자 선호는 약하게, 피드백 중 별점이 가장 큼",
+      "personal_score_per_place": {
+        "RATING": "(r−3)×2 = −4~+4. 장소 ratingAvg·ratingCount 갱신. 재평가는 교체(합산 아님)",
+        "SELECT_tab": "+1 (루트가 2곳이어도 직접 고른 장소에 반영)",
+        "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만",
+        "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함",
+        "REROLL": "보여준 장소 −0.5"
+      },
+      "dedupe": "같은 (사용자, 요청, 종류, 장소) 피드백은 한 번만 반영 (BE 재시도 대비)",
+      "final_score": "전체 점수 + PREF_WEIGHT × α × tanh(개인 점수 / PREF_SCALE), α = n/(n+10)",
+      "bayesian_rating": "(평균×개수 + 3.0×5)/(개수+5). API 응답 rating은 실제 평균",
+      "no_separate_store": "카테고리·분위기 선호는 따로 저장하지 않음. 행동 있었던 장소만 저장",
+      "group": "채팅방은 참여자 개인 점수 평균",
+      "verify": "python -m scripts.simulate_feedback (가짜 40명 × 30일)"
+    },
+    "texts": "routes[].title = 규칙 기반 키워드('조용한 카페 + 산책'), reason = 숫자 템플릿 한 줄('도보 8분, 예산 안'). LLM 안 씀"
+  },
+
+  "constants": {
+    "BUFFER_MINUTES": [15, "확정"],
+    "CANDIDATE_COUNT": [20, "잠정"],
+    "PLACE_LIST_COUNT": [10, "잠정, FE 확정 필요"],
+    "WALK_THRESHOLD_M": [800, "확정"],
+    "WALK_SPEED_M_PER_MIN": [75, "우회계수 1.3"],
+    "SECOND_PLACE_RADIUS_M": [400, "확정"],
+    "SECOND_PLACE_MARGIN": [1.3, "확정"],
+    "SECOND_PLACE_PROB": [0.5, "routeCount=3에만"],
+    "MAX_HEAVY_SUM": [4, "확정 11/16"],
+    "MAX_KAKAO_CALLS_PER_REQUEST": [6, ""],
+    "KAKAO_DAILY_LIMIT": [300, "env"],
+    "REROLL_LIMIT": [3, "BE 적용, AI 참고"],
+    "SCORE_WEIGHTS": [{"mood": 100, "category": 1, "rating": 2, "price": 1, "distance": 1}, "11/16, rating 2.0은 확인 대기"],
+    "RATING_PRIOR_COUNT": [5, "11/16"],
+    "PREF_SELECT": [1, "11/16"],
+    "PREF_REROLL / PREF_NOT_SELECTED": [-0.5, ""],
+    "PREF_SCALE": [8, "11/16"],
+    "PREF_WEIGHT": [0.5, "11/16"],
+    "PREF_ALPHA_K": [10, ""],
+    "routeCount": "상수 아님, 요청값 1 또는 3"
+  },
+
+  "stay_rules": {
+    "_columns": ["최소분", "최대분", "heavy", "STAY_WEIGHT"],
+    "_status": "체류·STAY_WEIGHT는 초안(PLAY 최소 30분만 확정, 원기님이 값 줄 예정). heavy는 확정",
+    "category": {
+      "STUDY": [60, 180, 1, 3],
+      "CAFE": [40, 120, 1, 2],
+      "RESTAURANT": [40, 70, 1, 1],
+      "REST": [20, 60, 3, 1],
+      "ENTERTAINMENT": [120, 150, 5, 1],
+      "WALK": [20, 60, 1, 1],
+      "SHOPPING": [30, 90, 3, 1],
+      "PLAY": [30, 120, 3, 2]
+    },
+    "subType": {
+      "_note": "STAY_WEIGHT는 카테고리 값 사용",
+      "PC_BANG": [60, 180, 2],
+      "NORAE_BANG": [30, 90, 2],
+      "BOWLING": [40, 90, 2],
+      "BOARD_GAME": [60, 150, 4],
+      "ESCAPE_ROOM": [60, 90, 4],
+      "EXHIBITION": [40, 90, 4],
+      "CINEMA": [120, 150, 4],
+      "COMIC_CAFE": [60, 150, 4]
+    }
+  },
+
+  "api": {
+    "common_request": {
+      "_rule": "모두 필수. maxPrice·maxDistance는 BE가 기본값 채움",
+      "requestId": "Long, BE recommendationRequestsId. 로그·시드·피드백 연결",
+      "userIds": "Long[], 탭 1명 / 채팅방 전원",
+      "categories": "String[] ≥1",
+      "moods": "String[] ≥1 (빈 배열 불가, 11/13)",
+      "headcount": "Integer ≥1",
+      "maxPrice": "Integer, 1인 최대 예산(원)",
+      "maxDistance": "Integer, 출발지 기준 최대(m)",
+      "freeTimeStartAt/freeTimeEndAt": "String, null 불가, 끝 > 시작. BE가 항상 채움(수업 없는 날·'2시간만' 제한 포함, 제한 시 min(시작+제한, 다음 수업)) (11/15)",
+      "returnToNextClass": "Boolean, 새 필드, 기본 true (11/16 ERD 반영). 수업 없는 날은 BE가 false로 보냄. 미구현",
+      "start": "{name, latitude, longitude} 출발",
+      "end": "{name, latitude, longitude} 다음 수업 건물. returnToNextClass=true면 필수, false면 null 가능(와도 무시). 채팅방 기준 위치는 BE가 정함",
+      "excludePlaceIds": "Long[], 첫 요청 [], 재추천 때 누적"
+    },
+    "POST /ai/v1/places": {
+      "response": "requestId, status(DONE/NO_RESULT), places[] 점수순 최대 PLACE_LIST_COUNT",
+      "place": "placeId(Long), placeName, categoryCode, moods[], roadAddressName?, kakaoPlaceId?, placeUrl?, latitude, longitude, priceMin, priceMax, distance(직선 m), rating?(ratingAvg)"
+    },
+    "POST /ai/v1/recommendations": {
+      "request_extra": "routeCount(1|3), mainPlaceId(routeCount=1 필수, 3이면 null)",
+      "response": "requestId, status, routes[] (0~routeCount, routeOrder 오름차순)",
+      "route": "routeOrder(1=최적), mainPlaceCount(1|2), title, reason, departAt, returnAt, bufferMinutes, priceMin, priceMax, segments[] (MOVE/STAY 교대, seq 오름차순)",
+      "STAY": "seq, segmentType, placeId, placeName, categoryCode, roadAddressName, kakaoPlaceId, placeUrl, latitude, longitude, arriveAt, leaveAt, price",
+      "MOVE": "seq, segmentType, transportMode, fromLatitude, fromLongitude, toLatitude, toLongitude, durationSeconds, distance, fare, transfers, routeSummary(대중교통만), pathSource, path [[lat,lng],...], landingUrl(KAKAO만)",
+      "storage_rules": "STAY 이름·주소·좌표는 우리 DB 값이라 BE가 routeSegments에 저장해 지난 약속 화면을 AI 재호출 없이 그림(장소 조회 API 없음, 11/13). KAKAO 구간의 path·landingUrl·시간·요금은 BE도 저장 금지, 전달만"
+    },
+    "POST /ai/v1/feedback": {
+      "request": "userIds(Long[]), requestId, type(SELECT|REROLL|RATING), placeIds(SELECT 고른 곳 / REROLL 보여준 전부 / RATING 1개), rating(1~5, RATING만), occurredAt",
+      "response": "204 No Content. 실패해도 BE 사용자 흐름은 막지 않음"
+    },
+    "GET /ai/v1/health": "인증 없음. kakaoClient(real|mock) 표시",
+    "errors": {
+      "200": "status DONE/PARTIAL/NO_RESULT, NO_RESULT면 빈 배열",
+      "400 INVALID_INPUT": "필수값 누락·null, categories/moods 빈 배열, 시간 범위 오류, 없는 코드, routeCount≠1·3, routeCount=1인데 mainPlaceId 없음, returnToNextClass=true인데 end null",
+      "401 UNAUTHORIZED": "내부 키 없음/틀림",
+      "404 PLACE_NOT_FOUND": "mainPlaceId가 DB에 없음",
+      "502 EXTERNAL_API_ERROR": "카카오 오류로 결과 없음",
+      "504 TIMEOUT": "처리 시간 초과",
+      "500 INTERNAL_ERROR": "서버 오류"
+    }
+  },
+
+  "erd_be": {
+    "rule": "ERDCloud는 읽기 전용. AI 코드는 이 스펙대로",
+    "status_11_16": "AI 제안을 원기님이 ERDCloud에 반영: places 삭제, userPlaceFeedbacks 축소(PK, score 없음, rating+requestId), routeSegments placeId nullable + 이름·주소·좌표, 요청 categories/moods 자식 테이블, mainPlaceId, chatRoomId nullable, returnToNextClass DEFAULT TRUE, freeTime 시각 NOT NULL. FE/BE 동의 대기",
+    "notes": "recommendationRoutes.isSelected는 SELECT 피드백과 같은 정보 → BE는 선택 시 feedback API도 호출. excludePlaceIds는 JSON 문자열. SQL: C:\\dev\\data\\SAI.sql, 제안본 erd/SAI_ai_proposed*.sql"
+  },
+
+  "structure": {
+    "_rule": "11/13 확정. 새 최상위 폴더는 원기님 확인 후. ai-server/(옛 파일)는 시간표 작업 때 정리",
+    "app/main.py": "create_app, 라우터, 예외 처리기, 시작 시 장소 메모리 적재",
+    "app/api/": "health, places, recommendations, feedback, deps(내부 키·DB 세션)",
+    "app/schemas/": "common, places, recommendations, feedback",
+    "app/core/": "config(env), constants, codes(enum), errors",
+    "app/db/": "session, models, repository",
+    "app/services/": "types(메모리 장소 모델), recommend_places, build_routes, travel, preference",
+    "app/clients/kakao.py": "카카오 호출은 여기 한 곳만 (Real/Mock)",
+    "scripts/": "seed_fake_places, import_places, places_template.csv(+README), simulate_feedback, server_panel.bat",
+    "tests/": "conftest, test_api, test_algorithm, test_kakao, test_import_places, test_preference"
+  },
+
+  "local_run": {
+    "8000": "평소 서버(mock): .venv/Scripts/uvicorn app.main:app --port 8000",
+    "8001": "실제 카카오 서버: PowerShell $env:KAKAO_CLIENT=\"real\"; .venv/Scripts/uvicorn app.main:app --port 8001",
+    "5500": "테스트 페이지 C:/dev/test web/serve.py (--target http://127.0.0.1:8001, 생략 시 8000)",
+    "panel": "scripts/server_panel.bat (tkinter). 로그 uvicorn-<포트>.log, serve-5500.log"
+  },
+
+  "work_rules": [
+    "카카오 호출은 클라이언트 모듈 한 곳, 테스트는 항상 mock (실제 카카오 호출 금지)",
+    "알고리즘 함수는 순수 함수에 가깝게, pytest 시나리오: 공강 짧음, 카테고리 1개, routeCount 1/3, 메인 2곳 경계값, heavy 초과, 같은 subType",
+    "명세 바꾸면 Notion 'api 명세 맞추기'와 이 스펙을 같이 고침",
+    "커밋 전 .env·키 문자열이 diff에 없는지 확인",
+    "GitHub push 전에 진행 과정·알고리즘·판단 이유를 문서로 정리해 원기님 승인 먼저",
+    "브랜치·커밋·PR·파일 이름과 내용에 AI 도구 이름 금지, 자동 서명 줄(Co-Authored-By 등) 금지. 예외: 가이드 md 파일 이름",
+    "push·PR, 설정 변경, 파일·DB 삭제, 패키지 설치, 실제 카카오 호출은 원기님 확인 후"
+  ],
+
+  "planned": {
+    "mood_tagging": "장소 텍스트(네이버 블로그 검색 API, 구글 안 씀) 수집 → 얕은 NN으로 분위기 태그 분류 → 팀이 약 200곳 수작업 검수·수정 → 재학습 → 나머지 자동 태깅. 카테고리는 업종 코드 매핑 + 이름 키워드 규칙(모델 아님)",
+    "place_expansion": "정보기술관 반경 2.5km 시간 보낼 곳 전부(약국·병원·마트 제외). 영업시간은 PC에서 카카오맵 크롤링, 신규 장소만 소량 배치"
+  },
+
+  "open_questions": [
+    "카테고리·세부 유형별 최소/최대 체류, STAY_WEIGHT (원기님 값 대기)",
+    "SCORE_WEIGHTS의 rating 2.0 확인",
+    "분위기 태그 30곳 초안 검수",
+    "PLACE_LIST_COUNT(10), CANDIDATE_COUNT(20) 확정",
+    "미선택 −0.5 적용 시점 (현재: SELECT 올 때)",
+    "returnToNextClass·end 형태 FE/BE 동의, ERD 제안 BE(은주님) 확인",
+    "배포 위치, base URL, sai_ai DB 계정 (RDS 생성 후)",
+    "시간표 인식(OCR) 명세·일정"
+  ]
+}

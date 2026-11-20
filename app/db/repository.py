@@ -15,6 +15,9 @@ from app.db.models import (
 )
 from app.services.types import PersonalPrefs, Place
 
+# 서버가 SELECT를 받을 때 스스로 기록하는 내부 이벤트 종류 (API 입력값이 아님)
+NOT_SELECTED = "NOT_SELECTED"
+
 
 def row_to_place(row: PlaceRow) -> Place:
     return Place(
@@ -54,9 +57,11 @@ def load_personal_prefs(session: Session, user_ids: list[int]) -> PersonalPrefs:
     n_users = len(user_ids)
     scores = {pid: s / n_users for pid, s in totals.items()}
     # 행동 수 n: 장소 개수가 아니라 (요청, 행동 종류) 단위로 센다. 리롤 1번에 장소 6곳이어도 1회.
+    # 서버가 계산한 미선택 감점(NOT_SELECTED)은 사용자 행동이 아니므로 세지 않는다.
     actions = (
         select(FeedbackEventRow.user_id, FeedbackEventRow.request_id, FeedbackEventRow.type)
         .where(FeedbackEventRow.user_id.in_(user_ids))
+        .where(FeedbackEventRow.type != NOT_SELECTED)
         .distinct()
         .subquery()
     )
@@ -105,12 +110,52 @@ def add_pref_score(session: Session, user_id: int, place_id: int, delta: float, 
     row.updated_at = now
 
 
-def apply_rating(session: Session, place_id: int, rating: int) -> PlaceRow | None:
+def shown_place_ids(session: Session, request_id: int) -> list[int]:
+    """그 요청에서 보여준 장소 (중복 제거, 처음 나온 순서)."""
+    rows = session.scalars(
+        select(RecommendationShownRow.place_id)
+        .where(RecommendationShownRow.request_id == request_id)
+        .order_by(RecommendationShownRow.id)
+    ).all()
+    return list(dict.fromkeys(rows))
+
+
+def has_event(session: Session, *, user_id: int, request_id: int, type_: str, place_id: int | None = None) -> bool:
+    q = select(FeedbackEventRow.id).where(
+        FeedbackEventRow.user_id == user_id,
+        FeedbackEventRow.request_id == request_id,
+        FeedbackEventRow.type == type_,
+    )
+    if place_id is not None:
+        q = q.where(FeedbackEventRow.place_id == place_id)
+    return session.scalar(q.limit(1)) is not None
+
+
+def last_rating(session: Session, user_id: int, place_id: int) -> int | None:
+    """그 사용자가 그 장소에 마지막으로 준 별점. 없으면 None."""
+    value = session.scalar(
+        select(FeedbackEventRow.value)
+        .where(
+            FeedbackEventRow.user_id == user_id,
+            FeedbackEventRow.place_id == place_id,
+            FeedbackEventRow.type == "RATING",
+        )
+        .order_by(FeedbackEventRow.id.desc())
+        .limit(1)
+    )
+    return int(value) if value is not None else None
+
+
+def apply_rating(session: Session, place_id: int, rating: int, previous: int | None = None) -> PlaceRow | None:
+    """장소 평균 갱신. previous가 있으면 같은 사용자의 예전 별점을 새 별점으로 바꾼다(개수는 그대로)."""
     row = session.get(PlaceRow, place_id)
     if row is None:
         return None
     count = row.rating_count or 0
     avg = row.rating_avg or 0.0
-    row.rating_avg = (avg * count + rating) / (count + 1)
-    row.rating_count = count + 1
+    if previous is not None and count > 0:
+        row.rating_avg = (avg * count - previous + rating) / count
+    else:
+        row.rating_avg = (avg * count + rating) / (count + 1)
+        row.rating_count = count + 1
     return row

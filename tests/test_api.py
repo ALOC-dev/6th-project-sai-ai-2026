@@ -99,12 +99,16 @@ def test_feedback_updates_preference(client: TestClient):
     for rid in range(1, 11):
         fb = {"userIds": [7], "requestId": rid, "type": "SELECT", "placeIds": [2], "occurredAt": "2026-11-16T12:00:00"}
         assert client.post("/ai/v1/feedback", json=fb).status_code == 204
-    # 사용자 7은 장소 2(HIP)를 여러 번 골랐으므로 CALM을 원해도 장소 2가 올라와야 한다
-    r = client.post("/ai/v1/places", json=base_request(userIds=[7]))
-    ids = [p["placeId"] for p in r.json()["places"]]
-    r0 = client.post("/ai/v1/places", json=base_request(userIds=[8]))
-    ids0 = [p["placeId"] for p in r0.json()["places"]]
-    assert ids.index(2) < ids0.index(2)
+
+    def ids(user_id: int, moods: list[str]) -> list[int]:
+        r = client.post("/ai/v1/places", json=base_request(userIds=[user_id], moods=moods))
+        return [p["placeId"] for p in r.json()["places"]]
+
+    # 비슷한 후보(분위기 일치가 같음) 사이에서는 개인 선호가 순서를 바꾼다
+    assert ids(8, ["CALM", "HIP"]).index(1) < ids(8, ["CALM", "HIP"]).index(2)
+    assert ids(7, ["CALM", "HIP"]).index(2) < ids(7, ["CALM", "HIP"]).index(1)
+    # 하지만 요청한 분위기(CALM)를 이기지는 못한다: 개인 선호는 약하게
+    assert ids(7, ["CALM"]).index(1) < ids(7, ["CALM"]).index(2)
 
 
 def test_feedback_validation(client: TestClient):

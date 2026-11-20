@@ -53,6 +53,7 @@ NAME = {
     SubType.BOWLING: "볼링장",
     SubType.CINEMA: "영화관",
     SubType.EXHIBITION: "전시관",
+    SubType.COMIC_CAFE: "만화카페",
 }
 
 

@@ -9,7 +9,14 @@ import math
 from dataclasses import dataclass
 from datetime import timedelta
 
-from app.core.constants import BUFFER_MINUTES, DEFAULT_RATING, PREF_SCALE, SCORE_WEIGHTS
+from app.core.constants import (
+    BUFFER_MINUTES,
+    DEFAULT_RATING,
+    PREF_SCALE,
+    PREF_WEIGHT,
+    RATING_PRIOR_COUNT,
+    SCORE_WEIGHTS,
+)
 from app.schemas.common import CommonRequest
 from app.services.travel import rough_minutes_for
 from app.services.types import PersonalPrefs, Place, PlaceCatalog, haversine_m
@@ -58,12 +65,23 @@ def passes_hard_filter(place: Place, distance_m: float, req: CommonRequest, t_mi
     return True
 
 
+def bayesian_rating(avg: float | None, count: int) -> float:
+    """별점 RATING_PRIOR_COUNT개만큼 DEFAULT_RATING을 깔고 낸 평균. 별점이 없으면 DEFAULT_RATING."""
+    n = count or 0
+    if avg is None or n == 0:
+        return DEFAULT_RATING
+    return (avg * n + DEFAULT_RATING * RATING_PRIOR_COUNT) / (n + RATING_PRIOR_COUNT)
+
+
 def base_score(place: Place, distance_m: float, req: CommonRequest) -> float:
-    """w1×분위기 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리. 각 항은 0~1로 맞춘다."""
+    """w1×분위기 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리. 각 항은 0~1로 맞춘다.
+
+    분위기 가중치가 아주 커서 순위는 사실상 (분위기 일치 수) → (평점·가격·거리·개인 선호) 순으로 정해진다.
+    """
     w = SCORE_WEIGHTS
     mood = len(place.moods & set(req.moods)) / len(req.moods)
     category = 1.0 if place.category in req.categories else 0.0
-    rating = (place.rating_avg if place.rating_avg is not None else DEFAULT_RATING) / 5.0
+    rating = (bayesian_rating(place.rating_avg, place.rating_count) - 1.0) / 4.0  # 별 1개 = 0, 5개 = 1
     price = (req.max_price - place.price_min) / req.max_price if req.max_price > 0 else 0.0
     price = min(1.0, max(0.0, price))
     dist = min(1.0, distance_m / req.max_distance)
@@ -71,12 +89,16 @@ def base_score(place: Place, distance_m: float, req: CommonRequest) -> float:
 
 
 def final_score(base: float, place_id: int, prefs: PersonalPrefs) -> float:
-    """(1 − α) × 전체 점수 + α × 개인 점수. 개인 점수는 tanh로 -1~1에 맞춘다."""
+    """전체 점수 + PREF_WEIGHT × α × 개인 점수. 개인 점수는 tanh로 -1~1에 맞춘다.
+
+    전체 점수를 줄이지 않고 더하기만 하므로, 요청 옵션(분위기·가격·거리)이 항상 주가 되고
+    개인 선호는 분위기 일치가 같은 후보 사이의 순서를 바꾸는 정도로만 작용한다 (최대 ±PREF_WEIGHT).
+    """
     alpha = prefs.alpha
     if alpha == 0:
         return base
     personal = math.tanh(prefs.scores.get(place_id, 0.0) / PREF_SCALE)
-    return (1 - alpha) * base + alpha * personal
+    return base + PREF_WEIGHT * alpha * personal
 
 
 def recommend_places(
