@@ -110,3 +110,10 @@ def test_block_confidence_lifts_valid_room_line():
     memo = [TextLine("근로", 0.9, 38), TextLine("버팀", 0.1, 30)]
     assert block_confidence(memo) == 0.9              # 메모 줄은 빼고
     assert block_confidence([TextLine("UOS커리...", 0.8, 38)], truncated=True) == 0.56
+
+
+def test_block_confidence_penalizes_often_misread_syllables():
+    from app.services.timetable_layout import block_confidence
+    assert block_confidence([TextLine("데이터중심머신러님", 0.9, 38)]) == 0.63
+    assert block_confidence([TextLine("프로그래망언어론", 0.9, 38)]) == 0.63
+    assert block_confidence([TextLine("데이터통신", 0.9, 38)]) == 0.9
