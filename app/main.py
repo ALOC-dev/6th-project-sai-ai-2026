@@ -1,17 +1,19 @@
 """사이(SAI) AI 서버. 실행: uvicorn app.main:app --reload"""
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
-from app.api import feedback, health, places, recommendations
+from app.api import feedback, health, places, recommendations, timetables
 from app.api.deps import verify_internal_key
 from app.clients.kakao import KakaoClient, MockKakaoClient, RealKakaoClient
 from app.core.config import Settings, load_settings
 from app.core.errors import register_error_handlers
 from app.db.repository import load_all_places
 from app.db.session import init_db, make_engine, make_session_factory
+from app.services import timetable_ocr
 from app.services.types import PlaceCatalog
 
 API_PREFIX = "/ai/v1"
@@ -36,6 +38,11 @@ def create_app(settings: Settings | None = None, kakao: KakaoClient | None = Non
         else:
             app.state.kakao = MockKakaoClient()
             logger.warning("KAKAO_CLIENT=mock: 800m 넘는 구간은 가짜 대중교통 값입니다. 운영에서는 KAKAO_CLIENT=real")
+        # 시간표 인식기 (OCR 모델은 첫 요청 때 올림). 테스트는 app.state.timetable_recognizer를 바꿔 끼운다.
+        app.state.timetable_recognizer = timetable_ocr.recognize
+        if settings.timetable_ocr_preload:
+            # 모델 적재는 10초 남짓 걸려 서버 시작을 막지 않게 따로 돌린다
+            threading.Thread(target=timetable_ocr.get_reader, name="ocr-preload", daemon=True).start()
         if not settings.internal_api_key:
             logger.warning("INTERNAL_API_KEY가 비어 있어 health 외 모든 요청이 401로 거부됩니다.")
         logger.info("places loaded: %d, kakao client: %s", len(app.state.catalog), type(app.state.kakao).__name__)
@@ -60,6 +67,7 @@ def create_app(settings: Settings | None = None, kakao: KakaoClient | None = Non
     app.include_router(places.router, prefix=API_PREFIX, tags=["places"], dependencies=protected)
     app.include_router(recommendations.router, prefix=API_PREFIX, tags=["recommendations"], dependencies=protected)
     app.include_router(feedback.router, prefix=API_PREFIX, tags=["feedback"], dependencies=protected)
+    app.include_router(timetables.router, prefix=API_PREFIX, tags=["timetables"], dependencies=protected)
     return app
 
 

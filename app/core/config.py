@@ -17,6 +17,8 @@ class Settings:
     kakao_daily_limit: int = 300
     # Swagger(/docs, /openapi.json) 공개 여부. 운영에서는 false 권장
     docs_enabled: bool = True
+    # 서버 시작 때 시간표 OCR 모델을 미리 올릴지 (첫 요청이 10초 넘지 않게). 코드 기본값은 끔(테스트용)
+    timetable_ocr_preload: bool = False
 
 
 def load_settings() -> Settings:
@@ -28,4 +30,5 @@ def load_settings() -> Settings:
         kakao_client=os.getenv("KAKAO_CLIENT", "mock").lower(),
         kakao_daily_limit=int(os.getenv("KAKAO_DAILY_LIMIT", "300")),
         docs_enabled=os.getenv("DOCS_ENABLED", "true").lower() in ("1", "true", "yes"),
+        timetable_ocr_preload=os.getenv("TIMETABLE_OCR_PRELOAD", "true").lower() in ("1", "true", "yes"),
     )

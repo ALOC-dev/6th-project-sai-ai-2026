@@ -77,4 +77,16 @@ class ErrorCode(str, Enum):
     METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
     EXTERNAL_API_ERROR = "EXTERNAL_API_ERROR"
     TIMEOUT = "TIMEOUT"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
     INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class Weekday(str, Enum):
+    """시간표 요일 (BE Weekday와 같은 표기, 선언 순서 = 월~일)."""
+    MON = "MON"
+    TUE = "TUE"
+    WED = "WED"
+    THU = "THU"
+    FRI = "FRI"
+    SAT = "SAT"
+    SUN = "SUN"

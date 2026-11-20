@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-16",
+    "version": "2026-11-20",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -12,7 +12,7 @@
     "repos": {"ai": "ALOC-dev/6th-project-sai-ai-2026", "be": "ALOC-dev/6th-project-sai-server-2026", "fe": "ALOC-dev/6th-project-sai-client-2026"},
     "schedule": {"main_features_and_integration": "2026-12-31", "erd_spec_alignment": "2026-11-26", "pm_report": "매주 수 22:00"},
     "notion_docs": ["9주차 경로탐색 알고리즘", "백엔드서버와 api 명세 맞추기", "11/8·11/15 회의록 (제목으로 검색, 페이지 ID는 재가져오기마다 바뀜)"],
-    "out_of_scope_now": ["시간표 인식(OCR): BE와 명세 합의 전, 12/31 범위 밖"]
+    "out_of_scope_now": []
   },
 
   "tech": {
@@ -256,6 +256,16 @@
       "request": "userIds(Long[]), requestId, type(SELECT|REROLL|RATING), placeIds(SELECT 고른 곳 / REROLL 보여준 전부 / RATING 1개), rating(1~5, RATING만), occurredAt",
       "response": "204 No Content. 실패해도 BE 사용자 흐름은 막지 않음"
     },
+    "POST /ai/v1/timetables/recognition": {
+      "_status": "잠정 (11/20 계약안 timetable-recognition-contract.md, BE 정지윤님 공유 전). Notion에는 안 올림",
+      "request": "multipart/form-data image 하나 (JPG/PNG/HEIC/HEIF, 10MB 이하). 학기 정보 없음",
+      "response": "items[] 요일·시작순: courseName, dayOfWeek(MON~SUN), startTime/endTime(HH:mm), buildingName?, room?, confidence(0~1). BE RecognizedClass와 1:1. 못 찾으면 []",
+      "matching": "courseId·buildingId 매칭은 BE. 강의실 '19-326,27'·'19_정보기술관 …'의 앞 번호로 buildingName을 BE CampusBuildings 번호표 이름으로 채움",
+      "formats": "에브리타임식 격자(밝은/어두운 화면, 첫 열=월요일 가정, 12시간 라벨 처리), 학교 포털 '학생별강의시간표'(교시표 UOS_PERIODS, 이어진 칸 합침)",
+      "engine": "EasyOCR(ko,en) CPU. 글자 위치 찾기(CRAFT)는 느려서(8초+) 안 쓰고 격자·블록·글자 줄은 이미지 처리로 찾은 뒤 인식만. 한 장 1.5~4초(PC 부하에 따라 최대 8초). 서버 시작 때 모델 미리 적재(env TIMETABLE_OCR_PRELOAD, 기본 true)",
+      "errors": "400 INVALID_INPUT(없음·빈 파일·이미지 아님), 401, 413 FILE_TOO_LARGE, 504 TIMEOUT(9초)",
+      "privacy": "이미지·결과 저장·로그 안 함. 샘플은 레포 밖 C:\\dev\\data\\timetable-samples"
+    },
     "GET /ai/v1/health": "인증 없음. kakaoClient(real|mock) 표시",
     "errors": {
       "200": "status DONE/PARTIAL/NO_RESULT, NO_RESULT면 빈 배열",
@@ -317,6 +327,6 @@
     "미선택 −0.5 적용 시점 (현재: SELECT 올 때)",
     "returnToNextClass·end 형태 FE/BE 동의, ERD 제안 BE(은주님) 확인",
     "배포 위치, base URL, sai_ai DB 계정 (RDS 생성 후)",
-    "시간표 인식(OCR) 명세·일정"
+    "시간표 인식 계약안 BE 동의, BE 과목명 비슷한 이름 대체 매칭 추가 여부"
   ]
 }

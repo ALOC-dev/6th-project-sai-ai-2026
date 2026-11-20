@@ -1,0 +1,406 @@
+"""시간표 이미지 → 격자(요일 열·시각 선)와 색 블록 찾기 + 글자 인식.
+
+대상: 에브리타임식 격자 시간표 캡처(밝은/어두운 화면), 학교 포털 표(timetable_portal).
+EasyOCR의 글자 위치 찾기(CRAFT)는 CPU에서 한 장 8초 넘게 걸려 쓰지 않는다.
+격자·블록·글자 줄 위치는 이미지 처리로 찾고, 그 줄들만 인식 모델에 한 번에 넘긴다.
+이미지와 결과는 저장하지 않는다(요청 안 메모리에서만 사용).
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import logging
+import threading
+from dataclasses import dataclass
+
+import numpy as np
+
+from app.core.codes import Weekday
+from app.services import timetable_portal
+from app.services.timetable_layout import (
+    Block, Box, DayColumn, HourMark, RecognizedClass, TextLine, to_classes,
+)
+
+logger = logging.getLogger("sai_ai")
+
+MAX_SIDE = 2600          # 이보다 크면 줄여서 읽는다
+MIN_SIDE = 1600          # 이보다 작으면 두 배로 키워 읽는다
+BLOCK_DIFF = 40          # 배경과 이만큼(0~255) 다르면 블록·글자 픽셀 (격자선은 이보다 옅음)
+EDGE_ZONE = 0.12         # 열 폭의 양쪽 이 비율 안에 블록 픽셀이 있으면 블록 행
+COLOR_SPLIT = 30         # 위아래로 붙은 블록을 색으로 가를 때 색 차이
+MIN_BLOCK_PX = 12
+_JUNK = re.compile(r"^[\s{}\[\]|()<>~'`\".,;:]+|[\s{}\[\]|()<>~'`\";:]+$")  # 테두리·잡티가 글자로 읽힌 것
+
+
+class InvalidImageError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class OcrBox:
+    box: Box
+    text: str
+    score: float
+
+    @property
+    def cx(self) -> float:
+        return (self.box.left + self.box.right) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.box.top + self.box.bottom) / 2
+
+
+# ---------- 이미지 열기 ----------
+
+def decode_image(data: bytes) -> np.ndarray:
+    """바이트 → RGB 배열. HEIC도 연다."""
+    from PIL import Image, UnidentifiedImageError
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:  # HEIC만 못 열 뿐 나머지는 동작
+        pass
+    try:
+        img = Image.open(io.BytesIO(data))
+        img = img.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError) as e:
+        raise InvalidImageError("이미지로 열 수 없습니다") from e
+    scale = MAX_SIDE / max(img.size)
+    if max(img.size) < MIN_SIDE:
+        scale = 2.0  # 작은 이미지(포털 표 저장본 등)는 키워서 읽어야 글자가 덜 틀림
+    if scale != 1:
+        img = img.resize((round(img.width * scale), round(img.height * scale)))
+    return np.asarray(img)
+
+
+# ---------- 글자 인식 ----------
+
+_reader = None
+_reader_lock = threading.Lock()
+
+
+def get_reader():
+    """EasyOCR 모델은 무거우므로 프로세스당 한 번만 만든다."""
+    global _reader
+    with _reader_lock:
+        if _reader is None:
+            import easyocr
+            _reader = easyocr.Reader(["ko", "en"], gpu=False, verbose=False)
+        return _reader
+
+
+def clean_canvas(rgb: np.ndarray, areas: list[tuple[Box, np.ndarray]]) -> np.ndarray:
+    """인식용 흑백 그림: 각 영역에서 바탕색과 다른 정도를 진하기로 바꿔 '흰 바탕 검은 글자'로 만든다.
+
+    어두운 화면·색 블록 위 흰 글씨를 그대로 넣으면 인식이 크게 떨어진다.
+    """
+    canvas = np.full(rgb.shape[:2], 255, dtype=np.uint8)
+    for area, fill in areas:
+        l, t, r, b = int(area.left), int(area.top), int(area.right), int(area.bottom)
+        if r <= l or b <= t:
+            continue
+        d = _diff(rgb[t:b, l:r], fill).astype(float)
+        peak = max(float(np.percentile(d, 99)), 1.0)
+        canvas[t:b, l:r] = (255 - np.clip(d * 255 / peak, 0, 255)).astype(np.uint8)
+    return canvas
+
+
+def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) -> list[OcrBox]:
+    """우리가 찾은 글자 줄 상자들을 한 번에 인식한다."""
+    if not crops:
+        return []
+    rgb = img
+    hl = [[int(c.left), int(c.right), int(c.top), int(c.bottom)] for c in crops]
+    kwargs = {"allowlist": allowlist} if allowlist else {}
+    res = get_reader().recognize(rgb, horizontal_list=hl, free_list=[], detail=1, paragraph=False, **kwargs)
+    out = []
+    for pts, text, score in res:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        out.append(OcrBox(Box(min(xs), min(ys), max(xs), max(ys)), str(text), float(score)))
+    return out
+
+
+# ---------- 격자 ----------
+
+def _diff(rgb: np.ndarray, color: np.ndarray) -> np.ndarray:
+    return np.abs(rgb.astype(np.int16) - np.asarray(color).astype(np.int16)).max(axis=2)
+
+
+def _peaks(counts: np.ndarray, min_count: float, merge: int = 4) -> list[int]:
+    out: list[int] = []
+    group: list[int] = []
+    for i in np.flatnonzero(counts >= min_count):
+        if group and i - group[-1] > merge:
+            out.append(max(group, key=lambda j: counts[j]))
+            group = []
+        group.append(int(i))
+    if group:
+        out.append(max(group, key=lambda j: counts[j]))
+    return out
+
+
+def find_grid(rgb: np.ndarray, bg: np.ndarray) -> tuple[list[DayColumn], Box, tuple[int, int]]:
+    """세로 격자선 → (요일 열, 시각 라벨 띠, 격자 위·아래 y).
+
+    격자선은 배경보다 조금 다른 가는 선이라, 좌우 3px보다 조금 진한 픽셀(능선)을 세로로 센다.
+    간격이 같은 선 사이가 요일 열이고, 그 왼쪽의 좁은 칸이 시각 라벨 띠.
+    첫 열은 월요일로 본다(에브리타임은 월~금 고정, 토·일은 수업이 있을 때만 뒤에 붙음).
+    """
+    d = _diff(rgb, bg)
+    h, w = d.shape
+    ridge = np.zeros_like(d, dtype=bool)
+    mid = d[:, 3:-3]
+    lft, rgt = mid - d[:, :-6], mid - d[:, 6:]
+    # 선은 양옆보다 진하거나(빈 칸 사이) 옅다(블록 사이). 어느 쪽이든 양옆과 같은 방향으로 3 이상 차이
+    ridge[:, 3:-3] = (((lft >= 3) & (rgt >= 3)) | ((lft <= -3) & (rgt <= -3))) & (mid < 120)
+    xs = _peaks(ridge.sum(axis=0), 0.2 * h)
+    if len(xs) < 3:
+        raise InvalidImageError("시간표 격자를 찾지 못했습니다")
+    gaps = np.diff(xs)
+    big = gaps[gaps > 0.08 * w]
+    if len(big) == 0:
+        raise InvalidImageError("시간표 격자를 찾지 못했습니다")
+    col_w = float(np.median(big))
+    best: list[int] = []
+    run = [0]
+    for i, g in enumerate(gaps):  # 같은 간격(±12%)이 가장 길게 이어지는 선들 = 요일 열 경계
+        run = run + [i + 1] if abs(g - col_w) <= 0.12 * col_w else [i + 1]
+        if len(run) > len(best):
+            best = list(run)
+    if not 2 <= len(best) <= 8:
+        raise InvalidImageError("요일 열을 찾지 못했습니다")
+    lines = [xs[i] for i in best]
+    # 맨 오른쪽 열이 블록으로 거의 덮이면 바깥 테두리 선이 약해 빠진다.
+    # 격자는 좌우 여백이 비슷하므로, 오른쪽에 한 열이 더 들어갈 자리가 있으면 채운다.
+    left_margin = next((x for x in xs if x < lines[0] - 5), lines[0] - col_w * 0.4)
+    while len(lines) < 8 and lines[-1] + 0.85 * col_w <= w - left_margin:
+        lines.append(int(round(lines[-1] + col_w)))
+    days = list(Weekday)
+    cols = [DayColumn(days[i], float(lines[i]), float(lines[i + 1])) for i in range(len(lines) - 1)]
+    # 격자 위·아래: 열 경계선 능선이 촘촘한 y 범위
+    on_lines = ridge[:, lines].any(axis=1).astype(float)
+    dense = np.convolve(on_lines, np.ones(41) / 41, mode="same") > 0.5
+    ys = np.flatnonzero(dense)
+    if len(ys) == 0:
+        raise InvalidImageError("시간표 격자를 찾지 못했습니다")
+    top, bottom = int(ys[0]), int(ys[-1])
+    left_lines = [x for x in xs if x < lines[0] - 5]
+    label_left = left_lines[-1] if left_lines else max(lines[0] - int(col_w * 0.4), 0)
+    strip = Box(float(label_left) + 2, float(top), float(lines[0]) - 2, float(bottom))
+    return cols, strip, (top, bottom)
+
+
+def text_bands(rgb: np.ndarray, area: Box, fill: np.ndarray, min_h: int = 8,
+               thresh: int = 60, gap: int = 3) -> list[Box]:
+    """area 안에서 fill 색과 크게 다른 픽셀(글자)이 있는 가로 띠 → 글자 줄 상자."""
+    l, t, r, b = int(area.left), int(area.top), int(area.right), int(area.bottom)
+    if r - l < 4 or b - t < 4:
+        return []
+    m = _diff(rgb[t:b, l:r], fill) > thresh
+    out = []
+    for s, e in _runs(m.any(axis=1), max_gap=gap):
+        if e - s < min_h:
+            continue
+        cols = np.flatnonzero(m[s:e].any(axis=0))
+        pad = 3
+        out.append(Box(l + max(cols[0] - pad, 0), t + max(s - pad, 0),
+                       l + min(cols[-1] + pad, r - l), t + min(e + pad, b - t)))
+    return out
+
+
+def find_hour_labels(labels: list[tuple[str, float]]) -> list[tuple[int, float]]:
+    """시각 라벨 (읽은 글자, 중심 y) → [(24시간 시각, 중심 y)].
+
+    라벨은 같은 간격으로 한 시간씩 늘어난다. OCR이 몇 개를 틀려도(10→70) 되도록,
+    간격으로 각 라벨의 순번을 정하고 '첫 시각'을 다수결로 고른다. 12시간 표기(12 다음 1)도 여기서 풀린다.
+    """
+    cand = sorted(((int(t), y) for t, y in ((t.strip(), y) for t, y in labels)
+                   if t.isdigit() and len(t) <= 2), key=lambda x: x[1])
+    if len(cand) < 2:
+        raise InvalidImageError("시각 라벨을 찾지 못했습니다")
+    gaps = np.diff([y for _, y in cand])
+    gaps = gaps[gaps > 10]
+    if len(gaps) == 0:
+        raise InvalidImageError("시각 라벨을 찾지 못했습니다")
+    hour_px = float(np.min(gaps[gaps > 0.6 * np.median(gaps)]))
+    y0 = cand[0][1]
+    ks = [int(round((y - y0) / hour_px)) for _, y in cand]
+    votes: dict[int, int] = {}
+    for (v, _), k in zip(cand, ks):
+        for c in (v, v + 12):
+            start = c - k
+            if 0 <= start <= 23 and c <= 24:
+                votes[start] = votes.get(start, 0) + 1
+    if not votes:
+        raise InvalidImageError("시각 라벨을 찾지 못했습니다")
+    start = max(votes, key=lambda hh: (votes[hh], -abs(hh - 9)))
+    if votes[start] < 2:
+        raise InvalidImageError("시각 라벨이 맞지 않습니다")
+    out, seen = [], set()
+    for (v, y), k in zip(cand, ks):
+        hh = start + k
+        if hh <= 24 and k not in seen and (v == hh or v + 12 == hh):
+            seen.add(k)
+            out.append((hh, y))
+    if len(out) < 2:
+        raise InvalidImageError("시각 라벨이 맞지 않습니다")
+    return out
+
+
+def hour_marks(rgb: np.ndarray, labels: list[tuple[int, float]], cols: list[DayColumn], bg: np.ndarray) -> list[HourMark]:
+    """라벨 중심에서 시각 선(칸 위쪽 선)까지의 거리를 가로 격자선으로 찾는다.
+
+    앱마다 라벨이 칸 위쪽에 붙기도(에브리타임) 칸 가운데 있기도 해서, 라벨 한 칸 안에서
+    가로 격자선과 가장 잘 겹치는 위치를 고른다.
+    """
+    hours = np.array([hh * 60 for hh, _ in labels], dtype=float)
+    ys = np.array([y for _, y in labels], dtype=float)
+    a, _ = np.polyfit(hours, ys, 1)
+    hour_px = a * 60
+    x0, x1 = int(cols[0].left), int(cols[-1].right)
+    diff = _diff(rgb[:, x0:x1], bg)
+    line = ((diff > 6) & (diff < 120)).mean(axis=1)  # 블록(진한 색)은 빼고 옅은 선만
+    best_d, best_score = 0, -1.0
+    for dd in range(-int(hour_px * 0.75), int(hour_px * 0.25) + 1):
+        score = 0.0
+        for y in ys:
+            yy = int(round(y + dd))
+            if 2 <= yy < len(line) - 2:
+                score += line[yy - 2:yy + 3].max()
+        if score > best_score:
+            best_d, best_score = dd, score
+    return [HourMark(int(hh // 60), float(y + best_d)) for hh, y in zip(hours, ys)]
+
+
+# ---------- 블록 ----------
+
+def find_blocks(rgb: np.ndarray, cols: list[DayColumn], marks: list[HourMark], bg: np.ndarray,
+                bottom_limit: int) -> list[Box]:
+    top = int(max(marks[0].y - 2, 0))
+    bottom = int(min(bottom_limit, rgb.shape[0]))
+    diff = _diff(rgb, bg) > BLOCK_DIFF
+    out: list[Box] = []
+    for col in cols:
+        w = col.right - col.left
+        l, r = int(col.left) + 2, int(col.right) - 2  # 격자선 바로 안쪽부터 (테두리만 있는 블록의 선을 놓치지 않게)
+        zone = max(int(w * EDGE_ZONE), 3)
+        sub = diff[top:bottom, l:r]
+        is_block = sub[:, :zone].any(axis=1) & sub[:, -zone:].any(axis=1)
+        colors = _edge_colors(rgb[top:bottom, l:r], 3)
+        for s, e in _runs(is_block, max_gap=6):
+            for s2, e2 in _split_by_color(colors, s, e):
+                if e2 - s2 >= MIN_BLOCK_PX:
+                    out.append(Box(col.left, top + s2, col.right, top + e2))
+    return _remove_inset(out, marks)
+
+
+def _remove_inset(blocks: list[Box], marks: list[HourMark]) -> list[Box]:
+    """블록을 격자선보다 몇 px 안쪽에 그리는 앱(밝은 화면 둥근 블록)의 여백을 걷어낸다.
+
+    대부분의 블록 위끝이 시각 선 바로 아래, 아래끝이 바로 위에 일정하게 떨어져 있으면
+    그 간격(중앙값)만큼 늘린다. 실제로 20분에 시작하는 블록처럼 드문 것은 중앙값에 영향이 없다.
+    """
+    if len(blocks) < 2 or len(marks) < 2:
+        return blocks
+    hour_px = (marks[-1].y - marks[0].y) / max(marks[-1].hour - marks[0].hour, 1)
+    y0 = marks[0].y
+    limit = 0.2 * hour_px
+
+    def gaps(vals: list[float], sign: int) -> float:
+        g = [((sign * (v - y0)) % hour_px) for v in vals]
+        near = [x for x in g if x <= limit]
+        return float(np.median(near)) if len(near) * 2 >= len(vals) else 0.0
+
+    top_gap = gaps([b.top for b in blocks], 1)
+    bottom_gap = gaps([b.bottom for b in blocks], -1)
+    return [Box(b.left, b.top - top_gap, b.right, b.bottom + bottom_gap) for b in blocks]
+
+
+def _edge_colors(rgb: np.ndarray, zone: int) -> np.ndarray:
+    """행마다 양쪽 가장자리 띠의 색(중앙값). 글자는 안쪽에 있어 블록 바탕·테두리 색이 잡힌다."""
+    edge = np.concatenate([rgb[:, :zone], rgb[:, -zone:]], axis=1)
+    return np.median(edge, axis=1)
+
+
+def _runs(flags: np.ndarray, max_gap: int = 0) -> list[tuple[int, int]]:
+    flags = np.asarray(flags).copy()
+    if max_gap:
+        idx = np.flatnonzero(flags)
+        for a, b in zip(idx[:-1], idx[1:]):
+            if 1 < b - a <= max_gap + 1:
+                flags[a:b] = True
+    runs, start = [], None
+    for i, f in enumerate(flags):
+        if f and start is None:
+            start = i
+        elif not f and start is not None:
+            runs.append((start, i))
+            start = None
+    if start is not None:
+        runs.append((start, len(flags)))
+    return runs
+
+
+def _split_by_color(colors: np.ndarray, s: int, e: int, hold: int = 4) -> list[tuple[int, int]]:
+    """색이 크게 바뀌어 hold행 이상 이어지면 그 자리에서 자른다(위아래로 붙은 블록)."""
+    parts, start = [], s
+    ref = np.median(colors[s:min(s + 6, e)], axis=0)
+    y = s + 1
+    while y < e:
+        if np.abs(colors[y] - ref).max() > COLOR_SPLIT:
+            seg = colors[y:min(y + hold, e)]
+            if len(seg) == hold and (np.abs(seg - ref).max(axis=1) > COLOR_SPLIT).all():
+                parts.append((start, y))
+                start = y
+                ref = np.median(colors[y:min(y + 6, e)], axis=0)
+                y += hold
+                continue
+        y += 1
+    parts.append((start, e))
+    return parts
+
+
+def block_inner(rgb: np.ndarray, block: Box) -> tuple[Box, np.ndarray]:
+    """블록 안쪽 글자 영역과 바탕색(테두리만 있는 블록이면 배경색)."""
+    w = block.right - block.left
+    inset_x = max(int(w * 0.06), 4)
+    inset_y = 10  # 둥근 테두리 모서리가 글자 줄로 잡히지 않게
+    inner = Box(block.left + inset_x, block.top + inset_y, block.right - inset_x, block.bottom - inset_y)
+    edge = rgb[int(block.top) + 5:int(block.bottom) - 3, int(block.left) + 2:int(block.left) + inset_x]
+    fill = np.median(edge.reshape(-1, 3), axis=0) if edge.size else np.zeros(3)
+    return inner, fill
+
+
+# ---------- 전체 ----------
+
+def recognize(data: bytes) -> list[RecognizedClass]:
+    rgb = decode_image(data)
+    # 학교 포털 표(검은 선)면 그 형식으로 읽는다
+    if timetable_portal.find_table(rgb) is not None:
+        return timetable_portal.recognize_table(rgb, read_crops, clean_canvas, text_bands)
+    bg = np.median(rgb.reshape(-1, 3), axis=0)
+    try:
+        cols, strip, (top, bottom) = find_grid(rgb, bg)
+        label_boxes = text_bands(rgb, strip, bg, min_h=6, thresh=40)
+        label_reads = read_crops(clean_canvas(rgb, [(strip, bg)]), label_boxes, allowlist="0123456789")
+        labels = find_hour_labels([(o.text, o.cy) for o in label_reads])
+    except InvalidImageError as e:
+        # 시간표가 아닌 이미지: 오류가 아니라 빈 결과
+        logger.info("timetable grid not found: %s", e)
+        return []
+    marks = hour_marks(rgb, labels, cols, bg)
+    hour_px = (marks[-1].y - marks[0].y) / max(marks[-1].hour - marks[0].hour, 1)
+    # 마지막 시각 칸 아래(검색창·하단 메뉴)는 격자가 아니다
+    block_boxes = find_blocks(rgb, cols, marks, bg, min(bottom, int(marks[-1].y + hour_px * 1.05)))
+    inners = [block_inner(rgb, b) for b in block_boxes]
+    line_boxes = [lb for inner, fill in inners for lb in text_bands(rgb, inner, fill)]
+    reads = read_crops(clean_canvas(rgb, inners), line_boxes)
+    blocks = []
+    for b in block_boxes:
+        inside = sorted((o for o in reads if b.left <= o.cx < b.right and b.top <= o.cy < b.bottom),
+                        key=lambda o: o.box.top)
+        blocks.append(Block(b, [TextLine(_JUNK.sub("", o.text), o.score, o.box.bottom - o.box.top) for o in inside]))
+    return to_classes(blocks, cols, marks)

@@ -7,8 +7,12 @@ numpy>=1.26
 python-dotenv>=1.0
 # 운영 DB(MySQL)용
 pymysql>=1.1
-# 시간표 인식(다음 단계)용
+# 시간표 인식용
+python-multipart>=0.0.9
 opencv-python>=4.9
+pillow>=10
+pillow-heif>=0.16
+easyocr>=1.7
 
 # 테스트
 pytest>=8

@@ -1,0 +1,90 @@
+from app.core.codes import Weekday
+from app.services.timetable_layout import (
+    Block, Box, DayColumn, HourMark, TextLine, hhmm, parse_room, split_block_text, to_classes,
+)
+
+COLS = [DayColumn(d, 50 + i * 100, 150 + i * 100) for i, d in enumerate([Weekday.MON, Weekday.TUE, Weekday.WED, Weekday.THU, Weekday.FRI])]
+# 9시 = y 100, 한 시간 = 60px
+MARKS = [HourMark(h, 100 + (h - 9) * 60) for h in range(9, 18)]
+
+
+def lines(*texts, score=0.9, height=30):
+    return [TextLine(t, score, height) for t in texts]
+
+
+def test_parse_room_number_maps_building():
+    assert parse_room("19-326,27") == ("정보기술관", "19-326,27")
+    assert parse_room("37-나601") == ("100주년 기념관", "37-나601")
+    assert parse_room("19_정보기술관 326,27호") == ("정보기술관", "19_정보기술관 326,27호")
+    assert parse_room("99-101") == (None, "99-101")
+
+
+def test_parse_room_with_building_name_or_memo():
+    assert parse_room("미래관607") == ("미래관", "미래관607")
+    assert parse_room("버팀") == (None, None)
+
+
+def test_split_block_text_uses_smaller_text_for_room():
+    ls = [TextLine("수학학원알", 0.9, 30), TextLine("바", 0.9, 30), TextLine("버팀", 0.9, 20)]
+    assert split_block_text(ls) == ("수학학원알바", None, None, False)
+
+
+def test_split_block_text_room_pattern_same_size():
+    ls = lines("유닉스프로", "그래밍", "19_정보기술", "관 326,27호")
+    assert split_block_text(ls) == ("유닉스프로그래밍", "정보기술관", "19_정보기술관 326,27호", False)
+
+
+def test_split_block_text_name_with_digit_and_truncation():
+    assert split_block_text(lines("중국어2"))[0] == "중국어2"
+    assert split_block_text(lines("UOS커리...")) == ("UOS커리", None, None, True)
+
+
+def test_to_classes_maps_position_to_day_and_time():
+    blocks = [
+        # 화 10:30~11:45
+        Block(Box(160, 190, 240, 265), lines("자료구조", "19-112,13", score=0.8)),
+        # 월 9:00~10:15
+        Block(Box(60, 100, 140, 175), lines("선형대수", "5-202")),
+    ]
+    got = to_classes(blocks, COLS, MARKS)
+    assert [(c.day_of_week, hhmm(c.start_minutes), hhmm(c.end_minutes)) for c in got] == [
+        (Weekday.MON, "09:00", "10:15"), (Weekday.TUE, "10:30", "11:45"),
+    ]
+    assert got[1].building_name == "정보기술관"
+    assert got[1].confidence == 0.8
+
+
+def test_to_classes_snaps_to_five_minutes():
+    got = to_classes([Block(Box(60, 102, 140, 178), lines("과목"))], COLS, MARKS)
+    assert (hhmm(got[0].start_minutes), hhmm(got[0].end_minutes)) == ("09:00", "10:20")
+
+
+def test_to_classes_drops_unusable_blocks():
+    blocks = [
+        Block(Box(0, 100, 40, 160), lines("열 밖")),          # 요일 없음
+        Block(Box(60, 100, 140, 160), []),                    # 글자 없음
+        Block(Box(60, 300, 140, 310), lines("너무 짧음")),     # 10분
+    ]
+    assert to_classes(blocks, COLS, MARKS) == []
+
+
+def test_to_classes_needs_two_hour_marks():
+    import pytest
+    with pytest.raises(ValueError):
+        to_classes([], COLS, MARKS[:1])
+
+
+def test_snap_pulls_to_quarter_hours_only_when_close():
+    from app.services.timetable_layout import _snap
+    assert _snap(14 * 60 + 4) == 14 * 60
+    assert _snap(16 * 60 + 54) == 17 * 60
+    assert _snap(20 * 60 + 20) == 20 * 60 + 20  # 실제 20분 시작은 그대로
+
+
+def test_remove_inset_restores_grid_edges():
+    from app.services.timetable_ocr import _remove_inset
+    marks = [HourMark(h, 100 + (h - 9) * 120) for h in range(9, 15)]
+    blocks = [Box(0, 100 + 16, 10, 460 - 16), Box(0, 220 + 16, 10, 580 - 16), Box(0, 260, 10, 300)]
+    got = _remove_inset(blocks, marks)
+    assert (got[0].top, got[0].bottom) == (100, 460)
+    assert (got[1].top, got[1].bottom) == (220, 580)
