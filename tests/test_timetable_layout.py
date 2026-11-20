@@ -88,3 +88,14 @@ def test_remove_inset_restores_grid_edges():
     got = _remove_inset(blocks, marks)
     assert (got[0].top, got[0].bottom) == (100, 460)
     assert (got[1].top, got[1].bottom) == (220, 580)
+
+
+def test_fix_one_seven_uses_glyph_width():
+    import numpy as np
+    from app.services.timetable_ocr import fix_one_seven
+    canvas = np.full((30, 60), 255, dtype=np.uint8)
+    canvas[5:25, 5:12] = 0    # 좁은 글자 = 1
+    canvas[5:25, 20:34] = 0   # 넓은 글자 = 7
+    canvas[5:25, 42:49] = 0   # 좁은 글자 = 1
+    assert fix_one_seven(canvas, Box(0, 0, 60, 30), "771") == "171"
+    assert fix_one_seven(canvas, Box(0, 0, 60, 30), "12") == "12"  # 글자 수가 다르면 그대로

@@ -121,8 +121,53 @@ def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) 
     for pts, text, score in res:
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
-        out.append(OcrBox(Box(min(xs), min(ys), max(xs), max(ys)), str(text), float(score)))
+        box = Box(min(xs), min(ys), max(xs), max(ys))
+        text = str(text)
+        if img.ndim == 2 and ("1" in text or "7" in text):
+            text = fix_one_seven(img, box, text)
+        out.append(OcrBox(box, text, float(score)))
     return out
+
+
+ONE_RATIO = 0.52  # 글자 폭/높이가 이보다 좁으면 1, 넓으면 7
+
+
+def fix_one_seven(canvas: np.ndarray, box: Box, text: str) -> str:
+    """인식 모델이 이 앱 글꼴의 1을 7로 자주 읽는다(19-110,11 → 19-770,77).
+
+    흰 바탕 검은 글자 그림에서 글자 사이 빈 세로줄로 글자를 나눠, 글자 수가 읽은 글자 수와
+    같을 때만 1·7 자리의 폭/높이로 다시 정한다. 1은 좁고(약 0.35) 7은 넓다(약 0.65).
+    """
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    if crop.size == 0:
+        return text
+    glyphs = _runs(crop.any(axis=0))
+    chars = [c for c in text if not c.isspace()]
+
+    def decide(c: str, run: tuple[int, int]) -> str:
+        if c not in "17":
+            return c
+        s, e = run
+        rows = np.flatnonzero(crop[:, s:e].any(axis=1))
+        h = rows[-1] - rows[0] + 1 if len(rows) else 0
+        return ("1" if (e - s) / h < ONE_RATIO else "7") if h >= 8 else c
+
+    if len(glyphs) == len(chars):
+        fixed = [decide(c, g) for c, g in zip(chars, glyphs)]
+    else:
+        # 한글(나 = ㄴ+ㅏ)은 세로 빈 줄로 둘 이상 나뉘어 글자 수가 어긋난다.
+        # 앞뒤의 숫자·기호 부분만 끝에서부터 맞춰 고친다 ("37-나601"의 601, "19-…"의 19)
+        ascii_set = set("0123456789,-_")
+        n_pre = next((i for i, c in enumerate(chars) if c not in ascii_set), len(chars))
+        n_suf = next((i for i, c in enumerate(reversed(chars)) if c not in ascii_set), len(chars))
+        fixed = list(chars)
+        if n_pre + n_suf <= len(glyphs):
+            for i in range(n_pre):
+                fixed[i] = decide(chars[i], glyphs[i])
+            for i in range(1, n_suf + 1):
+                fixed[-i] = decide(chars[-i], glyphs[-i])
+    it = iter(fixed)
+    return "".join(next(it) if not ch.isspace() else ch for ch in text)
 
 
 # ---------- 격자 ----------
