@@ -27,6 +27,8 @@ logger = logging.getLogger("sai_ai")
 MAX_SIDE = 2600          # 이보다 크면 줄여서 읽는다
 MIN_SIDE = 1600          # 이보다 작으면 두 배로 키워 읽는다
 BLOCK_DIFF = 40          # 배경과 이만큼(0~255) 다르면 블록·글자 픽셀 (격자선은 이보다 옅음)
+PASTEL_DIFF = 10         # 연한 파스텔 블록(밝은 테마)도 잡기 위한 낮은 기준
+PASTEL_FILL = 0.6        # 열 폭의 이 비율 넘게 연한 색이면 블록 행 (가로 격자선 행은 짧아서 버려짐)
 EDGE_ZONE = 0.12         # 열 폭의 양쪽 이 비율 안에 블록 픽셀이 있으면 블록 행
 COLOR_SPLIT = 30         # 위아래로 붙은 블록을 색으로 가를 때 색 차이
 MIN_BLOCK_PX = 12
@@ -281,14 +283,18 @@ def find_blocks(rgb: np.ndarray, cols: list[DayColumn], marks: list[HourMark], b
                 bottom_limit: int) -> list[Box]:
     top = int(max(marks[0].y - 2, 0))
     bottom = int(min(bottom_limit, rgb.shape[0]))
-    diff = _diff(rgb, bg) > BLOCK_DIFF
+    d = _diff(rgb, bg)
+    diff = d > BLOCK_DIFF
+    soft = d > PASTEL_DIFF
     out: list[Box] = []
     for col in cols:
         w = col.right - col.left
         l, r = int(col.left) + 2, int(col.right) - 2  # 격자선 바로 안쪽부터 (테두리만 있는 블록의 선을 놓치지 않게)
         zone = max(int(w * EDGE_ZONE), 3)
         sub = diff[top:bottom, l:r]
-        is_block = sub[:, :zone].any(axis=1) & sub[:, -zone:].any(axis=1)
+        # 진한 블록·테두리 블록: 양쪽 가장자리에 진한 픽셀 / 파스텔 블록: 열 폭 대부분이 연하게라도 다름
+        is_block = (sub[:, :zone].any(axis=1) & sub[:, -zone:].any(axis=1)) | (
+            soft[top:bottom, l:r].mean(axis=1) > PASTEL_FILL)
         colors = _edge_colors(rgb[top:bottom, l:r], 3)
         for s, e in _runs(is_block, max_gap=6):
             for s2, e2 in _split_by_color(colors, s, e):
