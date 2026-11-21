@@ -124,8 +124,12 @@ def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) 
         box = Box(min(xs), min(ys), max(xs), max(ys))
         text = str(text)
         score = float(score)
+        if img.ndim == 2 and text.strip() and set(text) <= ASCII_LINE:
+            text = rebuild_ascii_line(img, box, text)
         if img.ndim == 2 and ("1" in text or "7" in text):
             text = fix_one_seven(img, box, text)
+        if img.ndim == 2:
+            text = fix_missing_i(img, box, text)
         if img.ndim == 2 and any(c in text for c in HANGUL_CONFUSIONS):
             text, unchecked = fix_hangul_confusions(img, box, text)
             if unchecked:  # 모양으로 확인하지 못한 의심 글자가 남으면 신뢰도를 낮춘다
@@ -191,7 +195,57 @@ def _square_final(ink: np.ndarray) -> bool:     # 받침 ㅁ
     return float(np.mean([b[:k, :k].mean(), b[:k, -k:].mean(), b[-k:, :k].mean(), b[-k:, -k:].mean()])) >= 0.35
 
 
-HANGUL_CONFUSIONS = {"망": ("밍", _has_right_tick), "넉": ("닉", _has_left_tick), "님": ("닝", _square_final)}
+def _one_right_tick(ink: np.ndarray) -> bool:   # ㅏ(한 획)인지, ㅑ(두 획)가 아닌지
+    up, _ = _syllable_parts(ink)
+    _, be = _vowel_bar(up)
+    right = up[:, be + 2:]
+    if right.size == 0:
+        return True
+    return len(_runs(right.any(axis=1), max_gap=1)) <= 1
+
+
+def _angular_initial(ink: np.ndarray) -> bool:  # 초성 ㄱ(왼쪽 위 모서리가 각짐)인지, ㅇ(둥긂)이 아닌지
+    up, _ = _syllable_parts(ink)
+    h, w = up.shape
+    left = up[:, :max(int(w * 0.45), 1)]
+    r = np.flatnonzero(left.any(axis=1))
+    c = np.flatnonzero(left.any(axis=0))
+    if not len(r) or not len(c):
+        return True
+    b = left[r[0]:r[-1] + 1, c[0]:c[-1] + 1]
+    k = max(2, min(b.shape) // 5)
+    return float(b[:k, :k].mean()) >= 0.35
+
+
+def _has_up_tick(ink: np.ndarray) -> bool:      # ㅗ(가로획 위 가운데 짧은 세로획)인지, ㅡ가 아닌지
+    h, w = ink.shape
+    rows = ink.mean(axis=1)
+    band = list(range(int(h * 0.25), int(h * 0.7)))
+    if not band:
+        return True
+    bar = max(band, key=lambda y: rows[y])  # 가운데 높이에서 가장 넓은 가로줄 = 모음 가로획
+    if rows[bar] < 0.6:
+        return True
+    top = bar
+    while top - 1 >= 0 and rows[top - 1] >= 0.6 * rows[bar]:
+        top -= 1
+    # ㅗ의 짧은 세로획은 가로획에 붙어 있고, ㅡ 위의 ㅇ은 빈 줄을 두고 떨어져 있다.
+    # 가로획 바로 위 두 줄의 가운데에 잉크가 붙어 있는지 본다.
+    cx = slice(int(w * 0.4), int(w * 0.6))
+    above = ink[max(top - 2, 0):top, cx]
+    return above.size > 0 and bool(above.all(axis=0).any())
+
+
+# 읽은 글자: (바꿀 글자, "정말 읽은 글자가 맞는지" 판단)
+HANGUL_CONFUSIONS = {
+    "망": ("밍", _has_right_tick),
+    "넉": ("닉", _has_left_tick),
+    "님": ("닝", _square_final),
+    "락": ("략", _one_right_tick),     # 전략 → 전락 (11/21)
+    "게": ("에", _angular_initial),    # 에이전트 → 게이전트
+    "올": ("을", _has_up_tick),        # 영향을 → 영향올
+    "튼": ("톤", lambda g: not _has_up_tick(g)),  # 캡스톤 → 캡스튼 (반대 방향: ㅗ를 ㅡ로 읽음)
+}
 
 
 def fix_hangul_confusions(canvas: np.ndarray, box: Box, text: str) -> tuple[str, bool]:
@@ -225,6 +279,78 @@ def fix_hangul_confusions(canvas: np.ndarray, box: Box, text: str) -> tuple[str,
         if not has_stroke(g):
             chars[i] = alt
     return "".join(chars), unchecked
+
+
+ASCII_LINE = set("0123456789,-_ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _glyph_boxes(crop: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """세로 빈 줄로 나눈 글자 조각들의 (시작 x, 끝 x, 위 y, 높이)."""
+    out = []
+    for s, e in _runs(crop.any(axis=0)):
+        r = np.flatnonzero(crop[:, s:e].any(axis=1))
+        out.append((s, e, int(r[0]), int(r[-1] - r[0] + 1)))
+    return out
+
+
+def rebuild_ascii_line(canvas: np.ndarray, box: Box, text: str) -> str:
+    """숫자·영문·기호만 있는 줄(강의실)을 글자 모양으로 다시 짠다 (11/21).
+
+    모델이 쉼표를 빼먹거나(19-110,11 → 19-11011) 공백으로 읽는(19-112 13) 문제를 고친다.
+    키 큰 조각 = 숫자·영문(순서대로 모델이 읽은 글자를 씀, 1·7은 폭으로 다시 판단),
+    키 작은 조각: 납작하고 가운데 높이 = '-', 납작하고 바닥에 넓게 = '_', 그 밖(작은 점·꼬리) = ','.
+    키 큰 조각 수가 모델이 읽은 숫자·영문 수와 같을 때만 고친다.
+    """
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    if crop.size == 0:
+        return text
+    glyphs = _glyph_boxes(crop)
+    if not glyphs:
+        return text
+    ink_top = min(g[2] for g in glyphs)
+    ink_h = max(g[2] + g[3] for g in glyphs) - ink_top
+    alnum = [c for c in text if c.isalnum()]
+    tall = [g for g in glyphs if g[3] >= 0.6 * ink_h]
+    if not alnum or len(tall) != len(alnum):
+        return text
+    out, it = [], iter(alnum)
+    for s, e, y, h in glyphs:
+        rel = (y - ink_top) / max(ink_h, 1)
+        if h >= 0.6 * ink_h:
+            c = next(it)
+            if c in "17":
+                c = "1" if (e - s) / h < ONE_RATIO else "7"
+            out.append(c)
+        else:
+            w = e - s
+            flat = w / max(h, 1) >= 1.5
+            if flat and rel < 0.75:
+                out.append("-")                      # 가운데 높이의 납작한 가로획
+            elif flat and w >= 0.4 * ink_h:
+                out.append("_")                      # 바닥의 넓은 가로획
+            else:
+                out.append(",")                      # 바닥의 작은 점·꼬리
+    rebuilt = "".join(out)
+    # 글자가 붙어 한 조각이 되면(4와 - 등) 기호가 빠질 수 있다. 모델이 읽은 기호를 잃게 되면 고치지 않는다.
+    if any(rebuilt.count(sym) < text.count(sym) for sym in ",-_"):
+        return text
+    return rebuilt
+
+
+def fix_missing_i(canvas: np.ndarray, box: Box, text: str) -> str:
+    """영문 대문자로 끝나는 줄 끝의 가는 세로 막대(I)를 모델이 빼먹는다(AI → A). 있으면 붙인다."""
+    if not text or not ("A" <= text[-1] <= "Z") or text[-1] == "I":
+        return text
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    glyphs = _glyph_boxes(crop) if crop.size else []
+    if len(glyphs) < 2:
+        return text
+    ink_h = max(g[2] + g[3] for g in glyphs) - min(g[2] for g in glyphs)
+    s, e, _, h = glyphs[-1]
+    ps, pe, _, ph = glyphs[-2]
+    thin_last = (e - s) / max(h, 1) < 0.3 and h >= 0.6 * ink_h
+    wide_prev = (pe - ps) / max(ph, 1) >= 0.5
+    return text + "I" if thin_last and wide_prev else text
 
 
 ONE_RATIO = 0.52  # 글자 폭/높이가 이보다 좁으면 1, 넓으면 7
@@ -512,6 +638,13 @@ def _split_by_color(colors: np.ndarray, s: int, e: int, hold: int = 4) -> list[t
     return parts
 
 
+def _ink_height(canvas: np.ndarray, box: Box) -> float:
+    """글자 줄의 실제 잉크 높이(위아래 여백 제외). 과목명(큰 굵은 글자)과 메모·강의실(작은 글자)을 가를 때 쓴다."""
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    rows = np.flatnonzero(crop.any(axis=1)) if crop.size else []
+    return float(rows[-1] - rows[0] + 1) if len(rows) else float(box.bottom - box.top)
+
+
 def block_inner(rgb: np.ndarray, block: Box) -> tuple[Box, np.ndarray]:
     """블록 안쪽 글자 영역과 바탕색(테두리만 있는 블록이면 배경색)."""
     w = block.right - block.left
@@ -546,10 +679,11 @@ def recognize(data: bytes) -> list[RecognizedClass]:
     block_boxes = find_blocks(rgb, cols, marks, bg, min(bottom, int(marks[-1].y + hour_px * 1.05)))
     inners = [block_inner(rgb, b) for b in block_boxes]
     line_boxes = [lb for inner, fill in inners for lb in text_bands(rgb, inner, fill)]
-    reads = read_crops(clean_canvas(rgb, inners), line_boxes)
+    canvas = clean_canvas(rgb, inners)
+    reads = read_crops(canvas, line_boxes)
     blocks = []
     for b in block_boxes:
         inside = sorted((o for o in reads if b.left <= o.cx < b.right and b.top <= o.cy < b.bottom),
                         key=lambda o: o.box.top)
-        blocks.append(Block(b, [TextLine(_JUNK.sub("", o.text), o.score, o.box.bottom - o.box.top) for o in inside]))
+        blocks.append(Block(b, [TextLine(_JUNK.sub("", o.text), o.score, _ink_height(canvas, o.box)) for o in inside]))
     return to_classes(blocks, cols, marks)

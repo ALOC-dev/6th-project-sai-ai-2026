@@ -135,3 +135,36 @@ def test_fix_hangul_confusions_by_stroke_shape():
     for real in ["희망", "선생님", "넉넉"]:
         img = _render(real)
         assert fix_hangul_confusions(img, Box(0, 0, img.shape[1], img.shape[0]), real) == (real, False)
+
+
+def _draw_glyphs(spec, h=30):
+    """spec: [(폭, 높이, 위 y)] 를 가로로 이어 그린 흰 바탕 검은 그림."""
+    import numpy as np
+    width = sum(w for w, _, _ in spec) + 4 * len(spec) + 4
+    img = np.full((h + 10, width), 255, dtype=np.uint8)
+    x = 2
+    for w, gh, y in spec:
+        img[5 + y:5 + y + gh, x:x + w] = 0
+        x += w + 4
+    return img
+
+
+def test_rebuild_ascii_line_restores_comma_and_hyphen():
+    from app.services.timetable_ocr import rebuild_ascii_line
+    D, N = (13, 22, 0), (7, 22, 0)                       # 넓은 숫자, 좁은 숫자(1)
+    hy, cm = (8, 3, 11), (3, 6, 20)                      # 하이픈(가운데), 쉼표(바닥)
+    img = _draw_glyphs([N, D, hy, N, N, D, cm, N, N])    # 19-110,11
+    box = Box(0, 0, img.shape[1], img.shape[0])
+    assert rebuild_ascii_line(img, box, "19-11011") == "19-110,11"   # 빠진 쉼표
+    assert rebuild_ascii_line(img, box, "19-770 77") == "19-110,11"  # 공백 + 1/7
+
+
+def test_fix_missing_i_appends_thin_bar():
+    from app.services.timetable_ocr import fix_missing_i
+    img = _draw_glyphs([(20, 22, 0), (5, 22, 0)])        # A + 가는 I
+    assert fix_missing_i(img, Box(0, 0, img.shape[1], img.shape[0]), "와A") == "와AI"
+
+
+def test_memo_line_split_by_ink_height():
+    ls = [TextLine("수학학원알", 0.9, 31), TextLine("바", 0.9, 31), TextLine("버팀", 0.9, 25)]
+    assert split_block_text(ls)[0] == "수학학원알바"
