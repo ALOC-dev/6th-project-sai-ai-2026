@@ -112,8 +112,26 @@ def test_block_confidence_lifts_valid_room_line():
     assert block_confidence([TextLine("UOS커리...", 0.8, 38)], truncated=True) == 0.56
 
 
-def test_block_confidence_penalizes_often_misread_syllables():
-    from app.services.timetable_layout import block_confidence
-    assert block_confidence([TextLine("데이터중심머신러님", 0.9, 38)]) == 0.63
-    assert block_confidence([TextLine("프로그래망언어론", 0.9, 38)]) == 0.63
-    assert block_confidence([TextLine("데이터통신", 0.9, 38)]) == 0.9
+def _render(text):
+    import os
+    import numpy as np
+    import pytest
+    from PIL import Image, ImageDraw, ImageFont
+    font = "C:/Windows/Fonts/NotoSansKR-Bold.ttf"
+    if not os.path.exists(font):
+        pytest.skip("한글 글꼴 없음")
+    im = Image.new("L", (60 * len(text), 64), 255)
+    ImageDraw.Draw(im).text((6, 4), text, font=ImageFont.truetype(font, 40), fill=0)
+    return np.asarray(im)
+
+
+def test_fix_hangul_confusions_by_stroke_shape():
+    from app.services.timetable_ocr import fix_hangul_confusions
+    # 실제로는 밍·닝·닉인데 모델이 망·님·넉으로 읽은 경우 → 고침
+    for real, read in [("프로그래밍", "프로그래망"), ("머신러닝", "머신러님"), ("유닉스", "유넉스")]:
+        img = _render(real)
+        assert fix_hangul_confusions(img, Box(0, 0, img.shape[1], img.shape[0]), read) == (real, False)
+    # 진짜 망·님·넉이면 그대로
+    for real in ["희망", "선생님", "넉넉"]:
+        img = _render(real)
+        assert fix_hangul_confusions(img, Box(0, 0, img.shape[1], img.shape[0]), real) == (real, False)

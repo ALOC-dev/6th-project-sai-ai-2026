@@ -123,10 +123,108 @@ def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) 
         ys = [p[1] for p in pts]
         box = Box(min(xs), min(ys), max(xs), max(ys))
         text = str(text)
+        score = float(score)
         if img.ndim == 2 and ("1" in text or "7" in text):
             text = fix_one_seven(img, box, text)
-        out.append(OcrBox(box, text, float(score)))
+        if img.ndim == 2 and any(c in text for c in HANGUL_CONFUSIONS):
+            text, unchecked = fix_hangul_confusions(img, box, text)
+            if unchecked:  # 모양으로 확인하지 못한 의심 글자가 남으면 신뢰도를 낮춘다
+                score *= SUSPICIOUS_PENALTY
+        out.append(OcrBox(box, text, score))
     return out
+
+
+# ---------- 자주 헷갈리는 한글 (11/21) ----------
+# 인식 모델이 이 앱 글꼴에서 확신하며 틀리는 글자 → 모양으로 확인할 원래 글자와 판단 함수.
+# 모두 "모델이 읽은 글자에만 있는 획"이 실제로 있는지 본다. 없으면 원래 글자로 바꾼다.
+#   망(ㅏ) vs 밍(ㅣ): 모음 세로 막대 오른쪽에 가로 획이 붙어 있는지
+#   넉(ㅓ) vs 닉(ㅣ): 모음 세로 막대 왼쪽 가운데에 가로 획이 있는지
+#   님(받침 ㅁ) vs 닝(받침 ㅇ): 받침 테두리 네 모서리에 잉크가 있는지(네모) 없는지(동그라미)
+SUSPICIOUS_PENALTY = 0.7
+
+
+def _syllable_parts(ink: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """음절 한 글자 → (초성+모음 윗부분, 받침 아랫부분). 가운데 높이의 빈 가로줄에서 가른다."""
+    h = ink.shape[0]
+    rows = ink.any(axis=1)
+    gaps = [y for y in range(int(h * 0.35), int(h * 0.85)) if not rows[y]]
+    cut = gaps[len(gaps) // 2] if gaps else int(h * 0.55)
+    return ink[:cut], ink[cut:]
+
+
+def _vowel_bar(up: np.ndarray) -> tuple[int, int]:
+    """윗부분에서 모음 세로 막대의 시작·끝 열 (오른쪽 절반에서 가장 진한 세로줄과 그 굵기)."""
+    w = up.shape[1]
+    cs = up.sum(axis=0)
+    bx = max(range(int(w * 0.45), w), key=lambda x: cs[x])
+    thr = 0.6 * cs[bx]
+    bs = be = bx
+    while bs - 1 >= 0 and cs[bs - 1] >= thr:
+        bs -= 1
+    while be + 1 < w and cs[be + 1] >= thr:
+        be += 1
+    return bs, be
+
+
+def _has_right_tick(ink: np.ndarray) -> bool:   # ㅏ
+    up, _ = _syllable_parts(ink)
+    bs, be = _vowel_bar(up)
+    return (up.shape[1] - be - 1) / max(be - bs + 1, 1) >= 0.5
+
+
+def _has_left_tick(ink: np.ndarray) -> bool:    # ㅓ
+    up, _ = _syllable_parts(ink)
+    h, w = up.shape
+    bs, _ = _vowel_bar(up)
+    mid = up[int(h * 0.3):int(h * 0.7), max(bs - int(w * 0.18), 0):max(bs - 1, 0)]
+    return mid.size > 0 and mid.mean() >= 0.2
+
+
+def _square_final(ink: np.ndarray) -> bool:     # 받침 ㅁ
+    _, low = _syllable_parts(ink)
+    r = np.flatnonzero(low.any(axis=1))
+    c = np.flatnonzero(low.any(axis=0))
+    if not len(r) or not len(c):
+        return True
+    b = low[r[0]:r[-1] + 1, c[0]:c[-1] + 1]
+    k = max(2, min(b.shape) // 6)
+    return float(np.mean([b[:k, :k].mean(), b[:k, -k:].mean(), b[-k:, :k].mean(), b[-k:, -k:].mean()])) >= 0.35
+
+
+HANGUL_CONFUSIONS = {"망": ("밍", _has_right_tick), "넉": ("닉", _has_left_tick), "님": ("닝", _square_final)}
+
+
+def fix_hangul_confusions(canvas: np.ndarray, box: Box, text: str) -> tuple[str, bool]:
+    """의심 글자(망·넉·님)를 글자 모양으로 확인해, 그 획이 없으면 원래 글자(밍·닉·닝)로 바꾼다.
+
+    줄이 한글로만 되어 있을 때만 한다. 한글 음절은 폭이 거의 같아서 줄 폭을 글자 수로 나눠 자른다.
+    반환: (고친 글자, 확인 못 한 의심 글자가 남았는지)
+    """
+    chars = list(text)
+    if not chars or not all("가" <= c <= "힣" for c in chars):
+        return text, True
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    cols = np.flatnonzero(crop.any(axis=0))
+    rows = np.flatnonzero(crop.any(axis=1))
+    if len(cols) == 0:
+        return text, True
+    x0, x1 = cols[0], cols[-1] + 1
+    w = (x1 - x0) / len(chars)
+    unchecked = False
+    for i, c in enumerate(chars):
+        if c not in HANGUL_CONFUSIONS:
+            continue
+        g = crop[rows[0]:rows[-1] + 1, int(x0 + i * w):int(x0 + (i + 1) * w)]
+        gc = np.flatnonzero(g.any(axis=0))
+        gr = np.flatnonzero(g.any(axis=1))
+        if len(gc) < 4 or len(gr) < 8:
+            unchecked = True
+            continue
+        g = g[gr[0]:gr[-1] + 1, gc[0]:gc[-1] + 1]
+        alt, has_stroke = HANGUL_CONFUSIONS[c]
+        if not has_stroke(g):
+            chars[i] = alt
+    return "".join(chars), unchecked
 
 
 ONE_RATIO = 0.52  # 글자 폭/높이가 이보다 좁으면 1, 넓으면 7

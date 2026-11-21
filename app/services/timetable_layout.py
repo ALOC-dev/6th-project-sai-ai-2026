@@ -121,11 +121,6 @@ def _name_cut(lines: list[TextLine]) -> tuple[list[TextLine], int]:
     return kept, len(kept)
 
 
-# 인식 모델이 자주 틀리게 읽는 글자 → 원래 글자일 가능성이 큰 것 (11/20 원기님: 닝→님, 밍→망, 닉→넉)
-# 실제 과목명에도 나올 수 있는 글자라 빼지 않고 신뢰도만 낮춘다.
-SUSPICIOUS_SYLLABLES = {"님": "닝", "망": "밍", "넉": "닉"}
-SUSPICIOUS_PENALTY = 0.7
-
 ROOM_SCORE_FLOOR = 0.5  # 형식이 맞는 강의실 줄의 점수 하한 (0.5 + 0.5 × 원래 점수)
 
 
@@ -137,7 +132,8 @@ def block_confidence(lines: list[TextLine], truncated: bool = False) -> float:
       건물 번호(또는 건물 이름)로 시작하는 정상 형식이면 0.5 + 0.5 × 점수로 올려 준다.
       형식이 안 맞으면 원래 점수. 메모 줄("버팀")은 넣지 않는다.
     - 둘 중 낮은 값. 잘린 과목명이면 × 0.7
-    - 과목명에 자주 틀리는 글자(님·망·넉)가 있으면 × 0.7 (모델이 확신하며 틀리는 경우라 점수에 안 드러남)
+    - 자주 틀리는 글자(님·망·넉)는 인식 단계(timetable_ocr.fix_hangul_confusions)에서 글자 모양으로
+      확인해 고치고, 확인하지 못한 경우에만 그 줄 점수를 × 0.7 한다
     """
     kept, cut = _name_cut(lines)
     if not kept or cut == 0:
@@ -152,9 +148,6 @@ def block_confidence(lines: list[TextLine], truncated: bool = False) -> float:
             conf = min(conf, room_conf)
     if truncated:
         conf *= TRUNCATED_PENALTY
-    name = "".join(ln.text for ln in kept[:cut])
-    if any(ch in name for ch in SUSPICIOUS_SYLLABLES):
-        conf *= SUSPICIOUS_PENALTY
     return round(conf, 2)
 
 
