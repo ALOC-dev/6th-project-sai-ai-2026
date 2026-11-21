@@ -21,12 +21,12 @@ def test_parse_room_number_maps_building():
 
 def test_parse_room_with_building_name_or_memo():
     assert parse_room("미래관607") == ("미래관", "미래관607")
-    assert parse_room("버팀") == (None, None)
+    assert parse_room("버팀") == (None, "버팀")           # 장소 메모도 room으로
 
 
 def test_split_block_text_uses_smaller_text_for_room():
     ls = [TextLine("수학학원알", 0.9, 30), TextLine("바", 0.9, 30), TextLine("버팀", 0.9, 20)]
-    assert split_block_text(ls) == ("수학학원알바", None, None, False)
+    assert split_block_text(ls) == ("수학학원알바", None, "버팀", False)
 
 
 def test_split_block_text_room_pattern_same_size():
@@ -108,7 +108,7 @@ def test_block_confidence_lifts_valid_room_line():
     odd = [TextLine("인공지능", 0.99, 38), TextLine("99?x1", 0.33, 32)]
     assert block_confidence(odd) == 0.33              # 형식이 안 맞으면 원래 점수
     memo = [TextLine("근로", 0.9, 38), TextLine("버팀", 0.1, 30)]
-    assert block_confidence(memo) == 0.9              # 메모 줄은 빼고
+    assert block_confidence(memo) == 0.9              # 장소 메모 줄은 신뢰도에서 빼고
     assert block_confidence([TextLine("UOS커리...", 0.8, 38)], truncated=True) == 0.56
 
 

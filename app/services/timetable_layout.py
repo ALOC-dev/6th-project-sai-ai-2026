@@ -89,7 +89,10 @@ class RecognizedClass:
 
 
 def parse_room(text: str) -> tuple[str | None, str | None]:
-    """보조 줄 → (건물명|None, 강의실|None). 건물을 알아볼 수 없고 숫자도 없으면 메모로 보고 둘 다 None."""
+    """보조 줄 → (건물명|None, 강의실|None).
+
+    건물을 알아볼 수 없는 줄(예: 개인 일정의 "버팀")도 사용자가 앱의 장소 칸에 적은 값이라 room으로 돌려준다 (11/21).
+    """
     raw = text.strip()
     m = _ROOM_NUMBER_START.match(raw)
     if m:
@@ -97,9 +100,7 @@ def parse_room(text: str) -> tuple[str | None, str | None]:
     m = _ROOM_NAME_START.match(raw)
     if m:
         return m.group(1), raw
-    if re.search(r"\d", raw):
-        return None, raw
-    return None, None
+    return None, (raw or None)
 
 
 def _is_room_start(text: str) -> bool:
@@ -142,7 +143,8 @@ def block_confidence(lines: list[TextLine], truncated: bool = False) -> float:
     aux = kept[cut:]
     if aux:
         building, room = parse_room("".join(ln.text.strip() for ln in aux))
-        if room is not None:
+        # 건물도 숫자도 없는 장소 메모("버팀")는 강의실 형식 판단이 안 되므로 신뢰도에 넣지 않는다
+        if room is not None and (building or re.search(r"\d", room)):
             raw = min(ln.score for ln in aux)
             room_conf = ROOM_SCORE_FLOOR + (1 - ROOM_SCORE_FLOOR) * raw if building else raw
             conf = min(conf, room_conf)
