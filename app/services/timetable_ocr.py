@@ -32,6 +32,7 @@ PASTEL_FILL = 0.6        # 열 폭의 이 비율 넘게 연한 색이면 블록 
 EDGE_ZONE = 0.12         # 열 폭의 양쪽 이 비율 안에 블록 픽셀이 있으면 블록 행
 COLOR_SPLIT = 30         # 위아래로 붙은 블록을 색으로 가를 때 색 차이
 MIN_BLOCK_PX = 12
+MIN_TEXT_CONTRAST = 80   # 인식용 흑백 그림에서 '완전히 검은 글자'로 볼 최소 색 차이
 _JUNK = re.compile(r"^[\s{}\[\]|()<>~'`\".,;:]+|[\s{}\[\]|()<>~'`\";:]+$")  # 테두리·잡티가 글자로 읽힌 것
 
 
@@ -104,7 +105,9 @@ def clean_canvas(rgb: np.ndarray, areas: list[tuple[Box, np.ndarray]]) -> np.nda
         if r <= l or b <= t:
             continue
         d = _diff(rgb[t:b, l:r], fill).astype(float)
-        peak = max(float(np.percentile(d, 99)), 1.0)
+        # 긴 블록은 글자가 넓이의 1%도 안 돼 99번째 값이 바탕 잡티 수준이 된다 → 잡티까지 까맣게 칠해짐(근로 → 헌).
+        # 글자 대비의 최소값을 둔다.
+        peak = max(float(np.percentile(d, 99)), MIN_TEXT_CONTRAST)
         canvas[t:b, l:r] = (255 - np.clip(d * 255 / peak, 0, 255)).astype(np.uint8)
     return canvas
 
@@ -118,24 +121,105 @@ def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) 
     kwargs = {"allowlist": allowlist} if allowlist else {}
     res = get_reader().recognize(rgb, horizontal_list=hl, free_list=[], detail=1, paragraph=False, **kwargs)
     out = []
+    pending: list[tuple[int, Box, str]] = []  # 글자 단위로 다시 볼 한글 줄
     for pts, text, score in res:
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
         box = Box(min(xs), min(ys), max(xs), max(ys))
         text = str(text)
         score = float(score)
+        if img.ndim == 2 and not allowlist and CHAR_RECHECK and _all_hangul(text.strip()):
+            text = text.strip()
+            pending.append((len(out), box, text))
         if img.ndim == 2 and text.strip() and set(text) <= ASCII_LINE:
             text = rebuild_ascii_line(img, box, text)
         if img.ndim == 2 and ("1" in text or "7" in text):
             text = fix_one_seven(img, box, text)
         if img.ndim == 2:
             text = fix_missing_i(img, box, text)
-        if img.ndim == 2 and any(c in text for c in HANGUL_CONFUSIONS):
-            text, unchecked = fix_hangul_confusions(img, box, text)
-            if unchecked:  # 모양으로 확인하지 못한 의심 글자가 남으면 신뢰도를 낮춘다
-                score *= SUSPICIOUS_PENALTY
+        is_pending = bool(pending) and pending[-1][0] == len(out)
+        if img.ndim == 2 and not is_pending and any(c in text for c in HANGUL_CONFUSIONS):
+            fixed, unchecked = fix_hangul_confusions(img, box, text)
+            score = _fixed_score(score, text, fixed, unchecked)
+            text = fixed
         out.append(OcrBox(box, text, score))
+    if pending:
+        out = recheck_chars(img, out, pending)
+        for idx, _, _ in pending:  # 글자 재인식 뒤에 획 모양 규칙(밍/망 등)을 적용한다
+            o = out[idx]
+            if any(c in o.text for c in HANGUL_CONFUSIONS):
+                text, unchecked = fix_hangul_confusions(img, o.box, o.text)
+                out[idx] = OcrBox(o.box, text, _fixed_score(o.score, o.text, text, unchecked))
     return out
+
+
+# ---------- 글자 단위 확대 재인식 (11/21) ----------
+CHAR_RECHECK = False      # 11/21 시험: 샘플 과목명 114/123 → 104(모든 글자 교체) / 114(헷갈리는 쌍만) 로 나아지지 않아 끔
+CHAR_SCALE = 2.0          # 글자 하나를 이만큼 키워서 따로 읽는다
+CHAR_MIN_SCORE = 0.5      # 따로 읽은 글자의 점수가 이 이상일 때만 바꾼다
+# 글자 하나만 따로 읽으면 오히려 틀리는 글자도 많다(닉→낙, 팅→텅). 그래서 줄 단위 인식이 자주 틀리는
+# 것으로 확인된 쌍(줄에서 읽은 글자, 따로 읽은 글자)일 때만 바꾼다.
+CHAR_PAIRS = {("기", "미"), ("게", "에"), ("락", "략"), ("올", "을"), ("튼", "톤"), ("런", "턴"), ("컴", "템"),
+              ("망", "밍"), ("님", "닝"), ("넉", "닉"), ("늬", "닉"), ("넉", "닉")}
+
+
+def _all_hangul(text: str) -> bool:
+    return bool(text) and all("가" <= c <= "힣" for c in text)
+
+
+def _syllable_boxes(canvas: np.ndarray, box: Box, n: int) -> list[tuple[int, int, int, int]] | None:
+    """한글 줄을 글자 n개로 자른 (x0, x1, y0, y1). 음절 폭이 거의 같아 잉크 폭을 n등분한다."""
+    crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
+    cols = np.flatnonzero(crop.any(axis=0))
+    rows = np.flatnonzero(crop.any(axis=1))
+    if len(cols) == 0 or n == 0:
+        return None
+    x0, x1 = cols[0], cols[-1] + 1
+    w = (x1 - x0) / n
+    bx, by = int(box.left), int(box.top)
+    return [(bx + int(x0 + i * w), bx + int(x0 + (i + 1) * w), by + int(rows[0]), by + int(rows[-1]) + 1) for i in range(n)]
+
+
+def recheck_chars(canvas: np.ndarray, out: list[OcrBox], pending: list[tuple[int, Box, str]]) -> list[OcrBox]:
+    """한글 줄의 글자를 하나씩 잘라 키워서 다시 읽고, 줄 단위로 읽은 글자와 다르면 바꾼다.
+
+    줄 단위 인식은 앞뒤 글자의 영향을 받아(언어 모델처럼) 비슷한 글자를 확신하며 틀린다(미→기, 에→게).
+    글자 하나만 크게 보여 주면 획 모양만 보고 읽는다. 전부 한 장의 그림에 붙여 한 번에 인식한다.
+    """
+    import cv2
+    tiles, owners = [], []
+    for idx, box, text in pending:
+        boxes = _syllable_boxes(canvas, box, len(text))
+        if not boxes:
+            continue
+        for ci, (x0, x1, y0, y1) in enumerate(boxes):
+            pad = max(2, (y1 - y0) // 6)
+            g = canvas[max(y0 - pad, 0):y1 + pad, max(x0 - pad, 0):x1 + pad]
+            if g.size == 0:
+                continue
+            tiles.append(cv2.resize(g, None, fx=CHAR_SCALE, fy=CHAR_SCALE, interpolation=cv2.INTER_CUBIC))
+            owners.append((idx, ci))
+    if not tiles:
+        return out
+    h = max(t.shape[0] for t in tiles)
+    gap = 20
+    mosaic = np.full((h, sum(t.shape[1] + gap for t in tiles)), 255, dtype=np.uint8)
+    hl, x = [], 0
+    for t in tiles:
+        mosaic[:t.shape[0], x:x + t.shape[1]] = t
+        hl.append([x, x + t.shape[1], 0, t.shape[0]])
+        x += t.shape[1] + gap
+    res = get_reader().recognize(mosaic, horizontal_list=hl, free_list=[], detail=1, paragraph=False)
+    by_x = sorted(res, key=lambda r: min(p[0] for p in r[0]))
+    if len(by_x) != len(owners):
+        return out
+    texts = {idx: list(out[idx].text) for idx, _, _ in pending}
+    for (idx, ci), (_, ch, sc) in zip(owners, by_x):
+        ch = str(ch).strip()
+        if (len(ch) == 1 and _all_hangul(ch) and float(sc) >= CHAR_MIN_SCORE and ci < len(texts[idx])
+                and (texts[idx][ci], ch) in CHAR_PAIRS):
+            texts[idx][ci] = ch
+    return [OcrBox(o.box, "".join(texts[i]), o.score) if i in texts else o for i, o in enumerate(out)]
 
 
 # ---------- 자주 헷갈리는 한글 (11/21) ----------
@@ -145,6 +229,14 @@ def read_crops(img: np.ndarray, crops: list[Box], allowlist: str | None = None) 
 #   넉(ㅓ) vs 닉(ㅣ): 모음 세로 막대 왼쪽 가운데에 가로 획이 있는지
 #   님(받침 ㅁ) vs 닝(받침 ㅇ): 받침 테두리 네 모서리에 잉크가 있는지(네모) 없는지(동그라미)
 SUSPICIOUS_PENALTY = 0.7
+SHAPE_FIXED_SCORE = 0.6   # 획 모양으로 확인해 고친 줄은 모델의 (틀린 글자에 대한) 낮은 점수 대신 최소 이 값
+
+
+def _fixed_score(score: float, before: str, after: str, unchecked: bool) -> float:
+    """모양으로 확인하지 못한 의심 글자가 남으면 낮추고, 모양으로 고쳤으면 최소값을 보장한다."""
+    if unchecked:
+        return score * SUSPICIOUS_PENALTY
+    return max(score, SHAPE_FIXED_SCORE) if after != before else score
 
 
 def _syllable_parts(ink: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -204,17 +296,40 @@ def _one_right_tick(ink: np.ndarray) -> bool:   # ㅏ(한 획)인지, ㅑ(두 �
     return len(_runs(right.any(axis=1), max_gap=1)) <= 1
 
 
-def _angular_initial(ink: np.ndarray) -> bool:  # 초성 ㄱ(왼쪽 위 모서리가 각짐)인지, ㅇ(둥긂)이 아닌지
-    up, _ = _syllable_parts(ink)
-    h, w = up.shape
-    left = up[:, :max(int(w * 0.45), 1)]
-    r = np.flatnonzero(left.any(axis=1))
-    c = np.flatnonzero(left.any(axis=0))
-    if not len(r) or not len(c):
+def _initial_box(ink: np.ndarray) -> np.ndarray | None:
+    """초성 자음 조각: 글자에서 세로 빈 줄로 나뉜 맨 왼쪽 조각(받침 없는 위쪽 부분)."""
+    h, _ = ink.shape
+    top = ink[: max(int(h * 0.7), 1)]
+    runs = _runs(top.any(axis=0))
+    if len(runs) < 2:   # 초성과 모음이 붙어 있으면 판단하지 않는다
+        return None
+    s, e = runs[0]
+    part = top[:, s:e]
+    r = np.flatnonzero(part.any(axis=1))
+    return part[r[0]:r[-1] + 1] if len(r) else None
+
+
+def _has_hole(b: np.ndarray) -> bool:
+    """잉크로 둘러싸인 빈 곳(구멍)이 있는지. ㅇ·ㅁ은 있고 ㄱ은 없다."""
+    import cv2
+    white = np.pad(~b, 1, constant_values=True).astype(np.uint8)
+    n, labels = cv2.connectedComponents(white, connectivity=4)
+    outside = labels[0, 0]
+    return any(lab != outside and (labels == lab).sum() >= 2 for lab in range(1, n))
+
+
+def _angular_initial(ink: np.ndarray) -> bool:  # 초성 ㄱ(구멍 없음)인지, ㅇ(구멍 있음)이 아닌지
+    b = _initial_box(ink)
+    return True if b is None else not _has_hole(b)
+
+
+def _open_left_side(ink: np.ndarray) -> bool:   # 초성 ㄱ(아래 가로획 없음)인지, ㅁ(아래 가로획 있음)이 아닌지
+    # 실제 캡처에서 ㅁ의 왼쪽 세로획이 흐려져 ㄱ처럼 보이는 일이 있어, 아래 가로획으로 가른다
+    b = _initial_box(ink)
+    if b is None:
         return True
-    b = left[r[0]:r[-1] + 1, c[0]:c[-1] + 1]
-    k = max(2, min(b.shape) // 5)
-    return float(b[:k, :k].mean()) >= 0.35
+    k = max(2, b.shape[0] // 6)
+    return float(b[-k:, :].mean()) < 0.5
 
 
 def _has_up_tick(ink: np.ndarray) -> bool:      # ㅗ(가로획 위 가운데 짧은 세로획)인지, ㅡ가 아닌지
@@ -243,6 +358,7 @@ HANGUL_CONFUSIONS = {
     "님": ("닝", _square_final),
     "락": ("략", _one_right_tick),     # 전략 → 전락 (11/21)
     "게": ("에", _angular_initial),    # 에이전트 → 게이전트
+    "기": ("미", _open_left_side),     # 미래관 → 기래관
     "올": ("을", _has_up_tick),        # 영향을 → 영향올
     "튼": ("톤", lambda g: not _has_up_tick(g)),  # 캡스톤 → 캡스튼 (반대 방향: ㅗ를 ㅡ로 읽음)
 }
@@ -254,15 +370,24 @@ def fix_hangul_confusions(canvas: np.ndarray, box: Box, text: str) -> tuple[str,
     줄이 한글로만 되어 있을 때만 한다. 한글 음절은 폭이 거의 같아서 줄 폭을 글자 수로 나눠 자른다.
     반환: (고친 글자, 확인 못 한 의심 글자가 남았는지)
     """
-    chars = list(text)
-    if not chars or not all("가" <= c <= "힣" for c in chars):
+    # 앞쪽 한글 부분만 본다. 뒤에 숫자·기호가 붙은 줄("미래관607")은 그 조각들을 끝에서 떼고 본다.
+    n_kor = next((i for i, c in enumerate(text) if not ("가" <= c <= "힣")), len(text))
+    rest = text[n_kor:]
+    if n_kor == 0 or (rest and not set(rest) <= ASCII_LINE):
         return text, True
+    chars = list(text[:n_kor])
     crop = canvas[int(box.top):int(box.bottom), int(box.left):int(box.right)] < 128
     cols = np.flatnonzero(crop.any(axis=0))
     rows = np.flatnonzero(crop.any(axis=1))
     if len(cols) == 0:
         return text, True
     x0, x1 = cols[0], cols[-1] + 1
+    n_tail = len(rest.replace(" ", ""))
+    if n_tail:
+        runs = _runs(crop.any(axis=0))
+        if len(runs) <= n_tail:
+            return text, True
+        x1 = runs[-n_tail][0]
     w = (x1 - x0) / len(chars)
     unchecked = False
     for i, c in enumerate(chars):
@@ -278,7 +403,7 @@ def fix_hangul_confusions(canvas: np.ndarray, box: Box, text: str) -> tuple[str,
         alt, has_stroke = HANGUL_CONFUSIONS[c]
         if not has_stroke(g):
             chars[i] = alt
-    return "".join(chars), unchecked
+    return "".join(chars) + rest, unchecked
 
 
 ASCII_LINE = set("0123456789,-_ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")

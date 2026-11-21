@@ -168,3 +168,20 @@ def test_fix_missing_i_appends_thin_bar():
 def test_memo_line_split_by_ink_height():
     ls = [TextLine("수학학원알", 0.9, 31), TextLine("바", 0.9, 31), TextLine("버팀", 0.9, 25)]
     assert split_block_text(ls)[0] == "수학학원알바"
+
+
+def test_fix_hangul_confusions_keeps_real_gi_ge():
+    from app.services.timetable_ocr import fix_hangul_confusions
+    for real in ["공학기술", "게이트", "기계"]:   # 진짜 기·게는 미·에로 바꾸지 않는다
+        img = _render(real)
+        assert fix_hangul_confusions(img, Box(0, 0, img.shape[1], img.shape[0]), real)[0] == real
+
+
+def test_clean_canvas_tall_block_keeps_text_readable():
+    import numpy as np
+    from app.services.timetable_ocr import clean_canvas
+    rgb = np.zeros((400, 100, 3), dtype=np.uint8) + np.array([205, 116, 102], dtype=np.uint8)
+    rgb[20:40, 20:60] = 255                      # 긴 블록 맨 위의 흰 글자 (넓이의 2%)
+    rgb[200, 50] = [215, 120, 110]               # 바탕의 작은 잡티
+    canvas = clean_canvas(rgb, [(Box(0, 0, 100, 400), np.array([205, 116, 102]))])
+    assert canvas[30, 40] < 60 and canvas[200, 50] > 150   # 글자는 검게, 잡티는 거의 희게
