@@ -29,12 +29,17 @@ class SubType(str, Enum):
     PC_BANG = "PC_BANG"
     NORAE_BANG = "NORAE_BANG"
     BOWLING = "BOWLING"
+    BBOBGI = "BBOBGI"  # 오락실 (11/20 원기님: 규모 큰 오락실만, 예: 펀시티 건대점. 작은 뽑기방은 넣지 않음)
     # ENTERTAINMENT
     BOARD_GAME = "BOARD_GAME"
     ESCAPE_ROOM = "ESCAPE_ROOM"
     EXHIBITION = "EXHIBITION"
     CINEMA = "CINEMA"
     COMIC_CAFE = "COMIC_CAFE"  # 만화방·만화카페 (11/16 원기님 결정)
+    GONG_BANG = "GONG_BANG"  # 공방 체험 (11/20 원기님 결정)
+    DANG_GU = "DANG_GU"  # 당구장 (11/20 원기님: ENTERTAINMENT, heavy 4)
+    # SHOPPING
+    SHOPPING_STREET = "SHOPPING_STREET"  # 100m 안 소형 매장 3곳 이상 묶음 = 상점가 한 곳 (11/18)
 
 
 class PlaceSource(str, Enum):

@@ -72,7 +72,8 @@ CATEGORY_RULES: dict[Category, StayRule] = {
     Category.PLAY: StayRule(30, 120, 3, 2),
 }
 
-# 세부 유형 값 (체류는 초안, heavy는 11/14 원기님 확정: PLAY 세부 유형 2, ENTERTAINMENT 세부 유형 4).
+# 세부 유형 값 (체류는 초안, heavy는 11/14 원기님 확정: PLAY 세부 유형 2, ENTERTAINMENT 세부 유형 4,
+# SHOPPING_STREET 은 SHOPPING 카테고리 heavy 3 그대로).
 # STAY_WEIGHT는 세부 유형에 없으므로 카테고리 값을 쓴다.
 SUBTYPE_RULES: dict[SubType, tuple[int, int, int]] = {
     SubType.PC_BANG: (60, 180, 2),
@@ -83,6 +84,11 @@ SUBTYPE_RULES: dict[SubType, tuple[int, int, int]] = {
     SubType.EXHIBITION: (40, 90, 4),
     SubType.CINEMA: (120, 150, 4),
     SubType.COMIC_CAFE: (60, 150, 4),  # 11/16: BOARD_GAME과 같은 값
+    # 11/20 추가 (체류는 초안)
+    SubType.DANG_GU: (60, 120, 4),  # 당구 한두 게임. 11/20 원기님: ENTERTAINMENT, heavy 4
+    SubType.BBOBGI: (30, 60, 2),  # 큰 오락실. 짧게 들르는 곳이라 PLAY 최소 30분(확정)에 맞춤
+    SubType.GONG_BANG: (60, 150, 4),  # 체험 1~2시간. BOARD_GAME과 같은 값
+    SubType.SHOPPING_STREET: (30, 90, 3),  # SHOPPING 카테고리 값과 같음
 }
 
 # 세부 유형이 속하는 카테고리. 장소 적재 시 맞는지 확인한다.
@@ -95,6 +101,10 @@ SUBTYPE_CATEGORY: dict[SubType, Category] = {
     SubType.EXHIBITION: Category.ENTERTAINMENT,
     SubType.CINEMA: Category.ENTERTAINMENT,
     SubType.COMIC_CAFE: Category.ENTERTAINMENT,
+    SubType.DANG_GU: Category.ENTERTAINMENT,
+    SubType.BBOBGI: Category.PLAY,
+    SubType.GONG_BANG: Category.ENTERTAINMENT,
+    SubType.SHOPPING_STREET: Category.SHOPPING,
 }
 
 # 루트 제목(title) 규칙용 표시 이름

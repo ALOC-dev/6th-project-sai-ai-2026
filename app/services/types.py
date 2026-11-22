@@ -31,6 +31,8 @@ class Place:
     rating_count: int = 0
     # 요일(0=월) → (열림, 닫힘). 비어 있으면 항상 열림(산책로 등).
     hours: dict[int, tuple[time, time]] = field(default_factory=dict)
+    # 요일 → (브레이크 시작, 끝). 그날 영업시간 안의 쉬는 시간. 없으면 안 쉼.
+    breaks: dict[int, tuple[time, time]] = field(default_factory=dict)
 
     @property
     def stay_rule(self) -> StayRule:
@@ -59,9 +61,22 @@ class Place:
             close_dt = datetime.combine(day, close_t)
             if close_dt <= open_dt:
                 close_dt += timedelta(days=1)
-            if open_dt <= start and end <= close_dt:
+            if open_dt <= start and end <= close_dt and not self._in_break(day, open_dt, start, end):
                 return True
         return False
+
+    def _in_break(self, day, open_dt: datetime, start: datetime, end: datetime) -> bool:
+        """[start, end]가 그날 브레이크타임과 겹치는지."""
+        brk = self.breaks.get(day.weekday())
+        if brk is None:
+            return False
+        b_start = datetime.combine(day, brk[0])
+        if b_start < open_dt:
+            b_start += timedelta(days=1)  # 자정 넘은 영업 중 새벽 브레이크
+        b_end = datetime.combine(b_start.date(), brk[1])
+        if b_end <= b_start:
+            b_end += timedelta(days=1)
+        return start < b_end and b_start < end
 
 
 class PlaceCatalog:

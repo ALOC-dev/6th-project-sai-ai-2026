@@ -60,6 +60,9 @@ class PlaceHourRow(Base):
     day_of_week: Mapped[int] = mapped_column(Integer, primary_key=True)  # 0=월 ... 6=일
     open_time: Mapped[time] = mapped_column(Time)
     close_time: Mapped[time] = mapped_column(Time)  # open보다 이르면 다음 날 새벽까지
+    # 브레이크타임 (11/20 추가). 없으면 둘 다 NULL. 이 시간에는 영업하지 않는 것으로 본다.
+    break_start: Mapped[time | None] = mapped_column(Time, nullable=True)
+    break_end: Mapped[time | None] = mapped_column(Time, nullable=True)
 
 
 class UserPlacePrefRow(Base):

@@ -58,6 +58,7 @@ class ParsedPlace:
     price_max: int
     moods: list[Mood]
     hours: dict[int, tuple[time, time]] = field(default_factory=dict)  # 비어 있으면 상시
+    breaks: dict[int, tuple[time, time]] = field(default_factory=dict)  # 요일 → 브레이크타임
     capacity: int | None = None
     stay_min_minutes: int | None = None
     kakao_place_id: str | None = None
@@ -84,26 +85,57 @@ def _to_time(h: str, m: str) -> time:
 
 
 def parse_hours(row: dict) -> dict[int, tuple[time, time]]:
+    return parse_week(row)[0]
+
+
+def _parse_range(day: str, v: str) -> tuple[time, time]:
+    m = HOURS_RE.match(v.strip())
+    if not m:
+        raise RowError(f"{day} 영업시간 형식 오류 ({v})")
+    return _to_time(m[1], m[2]), _to_time(m[3], m[4])
+
+
+def _minutes_after(base: time, t: time) -> int:
+    """base 이후 t까지 몇 분인지 (자정 넘으면 다음 날로)."""
+    d = (t.hour * 60 + t.minute) - (base.hour * 60 + base.minute)
+    return d if d >= 0 else d + 24 * 60
+
+
+def parse_week(row: dict) -> tuple[dict[int, tuple[time, time]], dict[int, tuple[time, time]]]:
+    """요일 칸 → (영업시간, 브레이크타임). 브레이크는 `11:00-15:00,17:00-22:00`처럼 두 구간으로 적는다."""
     values = [(row.get(d) or "").strip() for d in DAYS]
     if any(v == "" for v in values):
         missing = [d for d, v in zip(DAYS, values) if v == ""]
         raise RowError(f"영업시간 비어 있음: {', '.join(missing)}")
     if all(v == "상시" for v in values):
-        return {}
+        return {}, {}
     if all(v == "휴무" for v in values):
         raise RowError("모든 요일이 휴무")
     hours: dict[int, tuple[time, time]] = {}
+    breaks: dict[int, tuple[time, time]] = {}
     for idx, v in enumerate(values):
         if v == "휴무":
             continue
         if v == "상시":
             hours[idx] = (time(0, 0), time(0, 0))  # 0시~다음 날 0시 = 24시간
             continue
-        m = HOURS_RE.match(v)
-        if not m:
-            raise RowError(f"{DAYS[idx]} 영업시간 형식 오류 ({v})")
-        hours[idx] = (_to_time(m[1], m[2]), _to_time(m[3], m[4]))
-    return hours
+        parts = [s for s in v.split(",") if s.strip()]
+        if len(parts) > 2:
+            raise RowError(f"{DAYS[idx]} 영업 구간은 최대 2개 (브레이크타임 1번) ({v})")
+        ranges = [_parse_range(DAYS[idx], s) for s in parts]
+        if len(ranges) == 1:
+            hours[idx] = ranges[0]
+            continue
+        (o1, c1), (o2, c2) = ranges
+        # 두 구간이 o1 < c1 <= o2 < c2 순서여야 한다 (o1 기준 분으로 비교, 자정 넘김 허용)
+        c1m, o2m, c2m = (_minutes_after(o1, t) for t in (c1, o2, c2))
+        if c2 == o1:
+            c2m = 24 * 60  # 다음 날 같은 시각까지 영업
+        if not (0 < c1m < o2m < c2m <= 24 * 60) or o2m - c1m >= 12 * 60:
+            raise RowError(f"{DAYS[idx]} 두 구간 순서 오류 ({v})")  # 브레이크 12시간 이상이면 순서를 거꾸로 적은 것
+        hours[idx] = (o1, c2)
+        breaks[idx] = (c1, o2)
+    return hours, breaks
 
 
 def parse_row(row: dict) -> ParsedPlace:
@@ -135,7 +167,9 @@ def parse_row(row: dict) -> ParsedPlace:
     if pmin > pmax:  # type: ignore[operator]
         raise RowError(f"price_min({pmin}) > price_max({pmax})")
     moods_raw = [m.strip() for m in (row.get("moods") or "").split("|") if m.strip()]
-    if not 1 <= len(moods_raw) <= 3:
+    if moods_raw == ["없음"]:
+        moods_raw = []  # 11/21: 블로그 근거가 부족해 분위기 태그를 못 붙인 곳. 빈칸은 실수일 수 있어 계속 오류로 둔다
+    elif not 1 <= len(moods_raw) <= 3:
         raise RowError("moods는 1~3개")
     try:
         moods = [Mood(m) for m in moods_raw]
@@ -143,6 +177,7 @@ def parse_row(row: dict) -> ParsedPlace:
         raise RowError(f"moods 코드 오류 ({row.get('moods')})") from e
     lat = (row.get("latitude") or "").strip()
     lng = (row.get("longitude") or "").strip()
+    hours, breaks = parse_week(row)
     kakao_id = (row.get("kakao_place_id") or "").strip() or None
     if kakao_id and not kakao_id.isdigit():
         raise RowError(f"kakao_place_id는 숫자만 ({kakao_id})")
@@ -154,7 +189,8 @@ def parse_row(row: dict) -> ParsedPlace:
         price_min=pmin,  # type: ignore[arg-type]
         price_max=pmax,  # type: ignore[arg-type]
         moods=moods,
-        hours=parse_hours(row),
+        hours=hours,
+        breaks=breaks,
         capacity=_int_or_none(row.get("capacity", ""), "capacity"),
         stay_min_minutes=_int_or_none(row.get("stay_min_minutes", ""), "stay_min_minutes"),
         kakao_place_id=kakao_id,
@@ -335,7 +371,11 @@ def main() -> int:
                 source=PlaceSource.MANUAL.value,
             )
             row.moods = [PlaceMoodRow(mood_code=m.value) for m in p.moods]
-            row.hours = [PlaceHourRow(day_of_week=d, open_time=o, close_time=c) for d, (o, c) in p.hours.items()]
+            row.hours = [
+                PlaceHourRow(day_of_week=d, open_time=o, close_time=c,
+                             break_start=p.breaks.get(d, (None, None))[0], break_end=p.breaks.get(d, (None, None))[1])
+                for d, (o, c) in p.hours.items()
+            ]
             session.add(row)
         session.commit()
     print(f"장소 {len(parsed)}곳을 넣었습니다." + (" (기존 장소는 모두 지움)" if args.replace else ""))

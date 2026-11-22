@@ -38,6 +38,8 @@ def row_to_place(row: PlaceRow) -> Place:
         rating_count=row.rating_count,
         moods=frozenset(Mood(m.mood_code) for m in row.moods),
         hours={h.day_of_week: (h.open_time, h.close_time) for h in row.hours},
+        breaks={h.day_of_week: (h.break_start, h.break_end) for h in row.hours
+                if h.break_start is not None and h.break_end is not None},
     )
 
 

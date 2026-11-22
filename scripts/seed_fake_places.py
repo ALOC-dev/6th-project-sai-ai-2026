@@ -54,6 +54,10 @@ NAME = {
     SubType.CINEMA: "영화관",
     SubType.EXHIBITION: "전시관",
     SubType.COMIC_CAFE: "만화카페",
+    SubType.DANG_GU: "당구장",
+    SubType.BBOBGI: "뽑기방",
+    SubType.GONG_BANG: "공방",
+    SubType.SHOPPING_STREET: "상점가",
 }
 
 

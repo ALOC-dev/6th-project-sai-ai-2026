@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-20",
+    "version": "2026-11-21",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -70,7 +70,7 @@
     "tables": {
       "places": "placeId(PK Long), name, categoryCode, subType?, latitude, longitude, roadAddress, priceMin, priceMax, capacity, stayMinMinutes?(장소별 덮어쓰기), kakaoPlaceId?, placeUrl?, ratingAvg, ratingCount, source(PUBLIC/MANUAL)",
       "place_moods": "placeId, moodCode",
-      "place_hours": "placeId, dayOfWeek, openTime, closeTime",
+      "place_hours": "placeId, dayOfWeek, openTime, closeTime, breakStart?, breakEnd? (11/20 추가: 브레이크타임 중엔 영업 안 함으로 판단. 팀 ERD와 무관한 sai_ai 내부 테이블. 기존 DB는 서버 시작 시 두 칸을 NULL로 추가)",
       "user_place_pref": "userId+placeId(PK), score, lastRecommendedAt, updatedAt (행동 있었던 장소만)",
       "recommendation_shown": "requestId, placeId, routeOrder, isMain (미선택 감점·리롤용)",
       "feedback_events": "id, userId, requestId, type, placeId, value, occurredAt (원본 로그)"
@@ -89,10 +89,12 @@
     "categories": ["STUDY", "CAFE", "RESTAURANT", "REST", "ENTERTAINMENT", "WALK", "SHOPPING", "PLAY"],
     "moods": ["COZY", "ROMANTIC", "HIP", "ENERGETIC", "NOISY", "SCARY", "CALM"],
     "mood_semantics": "'원한다' 가산점만. 원치 않는 분위기 제외 기능 없음",
+    "place_moods_none": "11/21: 장소 CSV moods에 `없음`이면 분위기 태그 0개로 적재(블로그 근거 부족). 빈칸은 실수로 보고 오류",
     "subTypes": {
-      "_note": "사용자는 고르지 않는 AI 내부용. PLAY·ENTERTAINMENT에만 있음. 있으면 체류·heavy는 세부 유형 값, 없으면 카테고리 값",
-      "PLAY": ["PC_BANG", "NORAE_BANG", "BOWLING"],
-      "ENTERTAINMENT": ["BOARD_GAME", "ESCAPE_ROOM", "EXHIBITION", "CINEMA", "COMIC_CAFE"]
+      "_note": "사용자는 고르지 않는 AI 내부용. PLAY·ENTERTAINMENT·SHOPPING에만 있음(SHOPPING_STREET 11/20 추가). 있으면 체류·heavy는 세부 유형 값, 없으면 카테고리 값",
+      "PLAY": ["PC_BANG", "NORAE_BANG", "BOWLING", "BBOBGI"],
+      "ENTERTAINMENT": ["BOARD_GAME", "ESCAPE_ROOM", "EXHIBITION", "CINEMA", "COMIC_CAFE", "GONG_BANG", "DANG_GU"],
+      "SHOPPING": ["SHOPPING_STREET"]
     },
     "status": ["DONE", "PARTIAL", "NO_RESULT"],
     "segmentType": ["MOVE", "STAY"],
@@ -220,7 +222,11 @@
       "ESCAPE_ROOM": [60, 90, 4],
       "EXHIBITION": [40, 90, 4],
       "CINEMA": [120, 150, 4],
-      "COMIC_CAFE": [60, 150, 4]
+      "COMIC_CAFE": [60, 150, 4],
+      "DANG_GU": [60, 120, 4],
+      "BBOBGI": [30, 60, 2],
+      "GONG_BANG": [60, 150, 4],
+      "SHOPPING_STREET": [30, 90, 3]
     }
   },
 
@@ -257,7 +263,7 @@
       "response": "204 No Content. 실패해도 BE 사용자 흐름은 막지 않음"
     },
     "POST /ai/v1/timetables/recognition": {
-      "_status": "잠정 (11/20 계약안 timetable-recognition-contract.md, BE 정지윤님 공유 전). Notion에는 안 올림",
+      "_status": "잠정 (11/20 계약안 timetable-recognition-contract.md, BE 정지윤님 공유 전). Notion 11주차 홍원기(AI) 표에 정리 페이지 있음(11/20)",
       "request": "multipart/form-data image 하나 (JPG/PNG/HEIC/HEIF, 10MB 이하). 학기 정보 없음",
       "response": "items[] 요일·시작순: courseName, dayOfWeek(MON~SUN), startTime/endTime(HH:mm), buildingName?, room?, confidence(0~1). BE RecognizedClass와 1:1. 못 찾으면 []",
       "matching": "courseId·buildingId 매칭은 BE. 강의실 '19-326,27'·'19_정보기술관 …'의 앞 번호로 buildingName을 BE CampusBuildings 번호표 이름으로 채움",
@@ -328,6 +334,6 @@
     "미선택 −0.5 적용 시점 (현재: SELECT 올 때)",
     "returnToNextClass·end 형태 FE/BE 동의, ERD 제안 BE(은주님) 확인",
     "배포 위치, base URL, sai_ai DB 계정 (RDS 생성 후)",
-    "시간표 인식 계약안 BE 동의, BE 과목명 비슷한 이름 대체 매칭 추가 여부"
+    "시간표 인식 계약안 BE 동의, BE 과목명 보정(11/20 결정: BE 자체 과목명 데이터와 자모 편집 거리로 보정) 구현"
   ]
 }
