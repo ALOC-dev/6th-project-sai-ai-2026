@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-21",
+    "version": "2026-11-23",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -149,7 +149,7 @@
         "seed": "난수 시드 = requestId (재현용)"
       },
       "3_travel_time": {
-        "walk": "직선 ≤ 800m: 직선×1.3 ÷ 75m/분, 카카오 호출 없음, pathSource=ESTIMATE, path는 2점",
+        "walk": "직선 ≤ 800m: (직선×1.3 + 60m) ÷ 67m/분 (11/23 OSM 보행망 보정), 카카오 호출 없음, pathSource=ESTIMATE, path는 2점",
         "transit": "직선 > 800m: 카카오 대중교통, pathSource=KAKAO, path.points 그대로",
         "p1_p2": "항상 도보 추정",
         "dedupe": "같은 출발·도착 쌍은 요청 범위 dict로 1회, 독립 호출은 asyncio.gather"
@@ -182,7 +182,8 @@
     "CANDIDATE_COUNT": [20, "잠정"],
     "PLACE_LIST_COUNT": [10, "잠정, FE 확정 필요"],
     "WALK_THRESHOLD_M": [800, "확정"],
-    "WALK_SPEED_M_PER_MIN": [75, "우회계수 1.3"],
+    "WALK_SPEED_M_PER_MIN": [67, "11/23 확정, 우회계수 1.3"],
+    "WALK_DETOUR_OFFSET_M": [60, "11/23 OSM 보정"],
     "SECOND_PLACE_RADIUS_M": [400, "확정"],
     "SECOND_PLACE_MARGIN": [1.3, "확정"],
     "SECOND_PLACE_PROB": [0.5, "routeCount=3에만"],

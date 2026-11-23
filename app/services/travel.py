@@ -18,6 +18,7 @@ from app.core.constants import (
     TRANSIT_SPEED_M_PER_MIN,
     TRANSIT_WAIT_MINUTES,
     WALK_DETOUR_FACTOR,
+    WALK_DETOUR_OFFSET_M,
     WALK_SPEED_M_PER_MIN,
     WALK_THRESHOLD_M,
 )
@@ -50,8 +51,13 @@ class Leg:
         return math.ceil(self.duration_seconds / 60)
 
 
+def walk_distance_for(straight_m: float) -> float:
+    """직선거리 → 보행거리 추정 (OSM 보행망 보정, 11/23)."""
+    return straight_m * WALK_DETOUR_FACTOR + WALK_DETOUR_OFFSET_M
+
+
 def walk_minutes_for(straight_m: float) -> float:
-    return straight_m * WALK_DETOUR_FACTOR / WALK_SPEED_M_PER_MIN
+    return walk_distance_for(straight_m) / WALK_SPEED_M_PER_MIN
 
 
 def rough_minutes_for(straight_m: float) -> float:
@@ -68,7 +74,7 @@ def estimate_walk(origin: Point, dest: Point) -> Leg:
         origin=origin,
         dest=dest,
         duration_seconds=int(round(walk_minutes_for(straight) * 60)),
-        distance_m=int(round(straight * WALK_DETOUR_FACTOR)),
+        distance_m=int(round(walk_distance_for(straight))),
         fare=None,
         transfers=None,
         route_summary=None,

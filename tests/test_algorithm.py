@@ -123,10 +123,10 @@ def test_two_places_margin_boundary():
         make_place(2, Category.WALK, 150, price_min=0, price_max=0),
     ])
     # T = 180 − 15 − 15 = 150? 아래는 짧은 공강: 2시간 → T=105, 이동 약 4분, 카페 최소 40 → 남는 약 61분
-    # 기준: 1.3 × (6.93 + 20) ≈ 35분 → 2곳
+    # 기준: 1.3 × (8.66 + 20) ≈ 37분 → 2곳
     r = req(routeCount=1, mainPlaceId=1, categories=["CAFE", "WALK"], freeTimeEndAt="2026-11-16T14:00:00")
     assert run(r, catalog)[0].routes[0].main_place_count == 2
-    # 1시간 15분 → T=60, 남는 약 16분 < 35분 → 1곳
+    # 1시간 15분 → T=60, 남는 약 16분 < 37분 → 1곳
     r = req(routeCount=1, mainPlaceId=1, categories=["CAFE", "WALK"], freeTimeEndAt="2026-11-16T13:15:00")
     assert run(r, catalog)[0].routes[0].main_place_count == 1
 

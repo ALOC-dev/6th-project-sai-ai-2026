@@ -8,8 +8,9 @@ BUFFER_MINUTES = 15  # 확정
 CANDIDATE_COUNT = 20  # 잠정
 PLACE_LIST_COUNT = 10  # 잠정, FE와 확정 필요
 WALK_THRESHOLD_M = 800  # 이하면 도보 추정
-WALK_SPEED_M_PER_MIN = 75
+WALK_SPEED_M_PER_MIN = 67  # 11/23 원기님 결정 (약 4km/h, 신호 대기 포함 감안)
 WALK_DETOUR_FACTOR = 1.3
+WALK_DETOUR_OFFSET_M = 60  # 11/23 OSM 보행망 보정: 보행거리 ≈ 직선×1.3 + 60m
 SECOND_PLACE_RADIUS_M = 400  # 확정
 SECOND_PLACE_MARGIN = 1.3  # 확정
 SECOND_PLACE_PROB = 0.5  # routeCount=3에만
