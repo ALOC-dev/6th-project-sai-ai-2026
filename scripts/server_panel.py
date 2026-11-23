@@ -1,7 +1,9 @@
 """로컬 서버 관리 창 (개발용).
 
-AI 서버(8000 가짜 카카오 / 8001 실제 카카오), 장소·루트 테스트 페이지(8090), 시간표 인식 페이지(8091)를
-버튼으로 켜고 끈다. (이 PC는 Windows가 TCP 5263~5762를 예약해 두어 예전 5500 포트는 열리지 않는다.)
+AI 서버(8000 가짜 카카오 / 8001 실제 카카오), 장소·루트 테스트 페이지(8090), 시간표 인식 페이지(8091),
+BE가 부르는 외부 주소(ngrok 고정 도메인 → 8000 또는 8001)를 버튼으로 켜고 끈다.
+(이 PC는 Windows가 TCP 5263~5762를 예약해 두어 예전 5500 포트는 열리지 않는다.)
+ngrok은 authtoken이 등록돼 있어야 한다(`ngrok config add-authtoken`). 도메인은 env SAI_NGROK_URL로 바꿀 수 있다.
 실행: scripts\\server_panel.bat 더블클릭, 또는 .venv\\Scripts\\python -m scripts.server_panel
 
 - 로그는 레포 폴더의 *.log 파일에 쌓인다 (gitignore 됨).
@@ -13,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,8 +37,14 @@ AI_SERVERS = {
 TEST_PORT = 8090
 TIMETABLE_PORT = 8091  # 시간표 인식 페이지 (같은 serve.py, timetable.html을 연다)
 
+# BE가 부르는 외부 주소 (ngrok 무료 고정 도메인, 11/23). 무료 계정은 터널을 하나만 열 수 있다.
+NGROK_URL = os.environ.get("SAI_NGROK_URL", "https://cockatoo-skilled-marmoset.ngrok-free.app")
+# ngrok이 켜져 있으면 로컬 API로 상태를 알려 준다. 이 PC는 4040이 막혀 있어 ngrok이 40410 등으로 옮겨 연다.
+NGROK_API_PORTS = (4040, 40410, 4041, 4042)
+
 # 이 창에서 띄운 프로세스 (아직 포트를 열기 전, 켜는 중일 때도 끌 수 있게)
 LAUNCHED: dict[int, subprocess.Popen] = {}
+NGROK_PROC: list[subprocess.Popen] = []
 
 
 # ------------------------------------------------------------ 포트·프로세스 도구
@@ -94,6 +103,51 @@ def start_test_page(target_port: int, page_port: int = TEST_PORT) -> None:
     )
 
 
+def ngrok_exe() -> str | None:
+    found = shutil.which("ngrok")
+    if found:
+        return found
+    # winget 설치 위치 (pythonw로 띄우면 PATH에 안 잡힐 때가 있다)
+    base = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet"
+    for p in [base / "Links" / "ngrok.exe", *(base / "Packages").glob("Ngrok.Ngrok_*/ngrok.exe")]:
+        if p.exists():
+            return str(p)
+    return None
+
+
+def ngrok_status() -> tuple[str, int] | None:
+    """켜져 있으면 (공개 주소, 연결된 로컬 포트)."""
+    tunnels = []
+    for port in NGROK_API_PORTS:
+        if not port_open(port):
+            continue
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/tunnels", timeout=0.8) as r:
+                tunnels = json.loads(r.read().decode("utf-8")).get("tunnels") or []
+        except Exception:  # noqa: BLE001 - 다른 프로그램이 쓰는 포트일 수 있음
+            continue
+        if tunnels:
+            break
+    for t in tunnels:
+        m = re.search(r":(\d+)$", (t.get("config") or {}).get("addr", ""))
+        if m:
+            return t.get("public_url", "?"), int(m.group(1))
+    return None
+
+
+def start_ngrok(exe: str, target_port: int) -> None:
+    log = open(REPO / f"ngrok-{target_port}.log", "ab")
+    NGROK_PROC[:] = [subprocess.Popen(
+        [exe, "http", f"--url={NGROK_URL}", str(target_port), "--log=stdout", "--log-level=info"],
+        cwd=REPO, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
+    )]
+
+
+def stop_ngrok() -> None:
+    NGROK_PROC.clear()
+    subprocess.run(["taskkill", "/IM", "ngrok.exe", "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+
+
 # ------------------------------------------------------------ 화면
 
 
@@ -106,6 +160,7 @@ class Panel(tk.Tk):
         self.test_target = tk.IntVar(value=8001)
         self.test_current_target: int | None = None
         self.timetable_target: int | None = None
+        self.ngrok_target = tk.IntVar(value=8001)
 
         frm = ttk.Frame(self, padding=12)
         frm.grid()
@@ -153,6 +208,25 @@ class Panel(tk.Tk):
         row += 1
         ttk.Label(frm, text="시간표 인식은 카카오를 안 써서 AI 서버 8000에 붙어요 (8000이 꺼져 있으면 8001)",
                   foreground="#6b7280").grid(row=row, column=0, columnspan=5, sticky="w")
+
+        row += 1
+        ttk.Separator(frm).grid(row=row, column=0, columnspan=5, sticky="ew", pady=8)
+        row += 1
+        ttk.Label(frm, text="외부 주소 (ngrok, BE가 부름)", font=("", 10, "bold")).grid(row=row, column=0, sticky="w")
+        row += 1
+        pick = ttk.Frame(frm)
+        pick.grid(row=row, column=0, columnspan=2, sticky="w")
+        ttk.Label(pick, text="연결할 AI 서버: ").pack(side="left")
+        for port in AI_SERVERS:
+            ttk.Radiobutton(pick, text=str(port), value=port, variable=self.ngrok_target).pack(side="left")
+        row += 1
+        self.ngrok_var = tk.StringVar(value="확인 중…")
+        ttk.Label(frm, textvariable=self.ngrok_var, width=48).grid(row=row, column=0, columnspan=2, sticky="w")
+        ttk.Button(frm, text="켜기/바꾸기", command=self.on_start_ngrok).grid(row=row, column=2, padx=2)
+        ttk.Button(frm, text="끄기", command=self.on_stop_ngrok).grid(row=row, column=3, padx=2)
+        ttk.Button(frm, text="주소 복사", command=self.on_copy_ngrok).grid(row=row, column=4, padx=2)
+        row += 1
+        ttk.Label(frm, text=NGROK_URL, foreground="#6b7280").grid(row=row, column=0, columnspan=5, sticky="w")
 
         row += 1
         ttk.Separator(frm).grid(row=row, column=0, columnspan=5, sticky="ew", pady=8)
@@ -213,7 +287,31 @@ class Panel(tk.Tk):
         if port == TIMETABLE_PORT:
             self.timetable_target = None
 
+    def on_start_ngrok(self) -> None:
+        exe = ngrok_exe()
+        if exe is None:
+            messagebox.showerror("ngrok 없음", "ngrok이 설치돼 있지 않아요. (winget install Ngrok.Ngrok)")
+            return
+        target = self.ngrok_target.get()
+        if ngrok_status() is not None or NGROK_PROC:
+            stop_ngrok()  # 무료 계정은 터널 하나만 되니 끄고 다시 켠다
+            self.after(1500, lambda: start_ngrok(exe, target))
+        else:
+            start_ngrok(exe, target)
+        self.ngrok_var.set("켜는 중…")
+        if not port_open(target):
+            messagebox.showwarning("AI 서버 꺼짐", f"연결할 AI 서버 {target}이 꺼져 있어요. 위에서 켜 주세요.")
+
+    def on_stop_ngrok(self) -> None:
+        stop_ngrok()
+        self.ngrok_var.set("끄는 중…")
+
+    def on_copy_ngrok(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(NGROK_URL)
+
     def on_stop_all(self) -> None:
+        self.on_stop_ngrok()
         for port in [TEST_PORT, TIMETABLE_PORT, *AI_SERVERS]:
             self.on_stop(port)
 
@@ -244,6 +342,13 @@ class Panel(tk.Tk):
             self.status_vars[TIMETABLE_PORT].set(f"● 켜짐 → AI {target}" + ("" if h else " · 연결된 AI 서버 꺼짐"))
         else:
             self.status_vars[TIMETABLE_PORT].set("● 꺼짐")
+        ng = ngrok_status()
+        if ng is None:
+            starting = bool(NGROK_PROC) and NGROK_PROC[0].poll() is None
+            self.ngrok_var.set("● 켜는 중…" if starting else "● 꺼짐")
+        else:
+            _, target = ng
+            self.ngrok_var.set(f"● 켜짐 → AI {target}" + ("" if port_open(target) else " · 연결된 AI 서버 꺼짐"))
         self.after(2000, self.refresh)
 
 
