@@ -129,6 +129,13 @@ def _vehicle_names(step_props: dict) -> list[str]:
     return names
 
 
+def _fare(v) -> int | None:
+    """요금은 {"value": 1200} 또는 노선 후보가 여럿일 때 {"min": 1500, "max": 2500}으로 온다. 범위면 최소값."""
+    if isinstance(v, dict) and "value" not in v and "total" not in v:
+        return _int_or_none(v.get("min"))
+    return _int_or_none(v)
+
+
 def _parse_public_transit(data) -> TransitResult:
     routes = data.get("routes") or []
     if not routes:
@@ -156,7 +163,7 @@ def _parse_public_transit(data) -> TransitResult:
     return TransitResult(
         duration_seconds=total_time,
         distance_m=_int_or_none(props.get("totalDistance")) or 0,
-        fare=_int_or_none(props.get("fare")),
+        fare=_fare(props.get("fare")),
         transfers=_int_or_none(props.get("transfers")),
         route_summary=" → ".join(legs) if legs else None,
         path=points,
