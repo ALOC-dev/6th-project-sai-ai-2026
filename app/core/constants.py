@@ -133,4 +133,4 @@ MOOD_LABELS: dict[Mood, str] = {
 
 # 시간표 인식 (timetable-recognition-contract.md)
 TIMETABLE_MAX_BYTES = 10 * 1024 * 1024  # BE와 같은 10MB
-TIMETABLE_TIMEOUT_SECONDS = 9.0          # BE가 10초 기다림
+TIMETABLE_TIMEOUT_SECONDS = 12.0         # BE AI 클라이언트 읽기 타임아웃 15초(11/23 합의) - ngrok 터널 1~3초 여유

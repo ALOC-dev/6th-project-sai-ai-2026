@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-23",
+    "version": "2026-11-24",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -270,7 +270,7 @@
       "matching": "courseId·buildingId 매칭은 BE. 강의실 '19-326,27'·'19_정보기술관 …'의 앞 번호로 buildingName을 BE CampusBuildings 번호표 이름으로 채움",
       "formats": "에브리타임식 격자(밝은/어두운 화면, 첫 열=월요일 가정, 12시간 라벨 처리), 학교 포털 '학생별강의시간표'(교시표 UOS_PERIODS, 이어진 칸 합침)",
       "engine": "EasyOCR(ko,en) CPU. 글자 위치 찾기(CRAFT)는 느려서(8초+) 안 쓰고 격자·블록·글자 줄은 이미지 처리로 찾은 뒤 인식만. 한 장 1.5~4초(PC 부하에 따라 최대 8초). 서버 시작 때 모델 미리 적재(env TIMETABLE_OCR_PRELOAD, 기본 true)",
-      "errors": "400 INVALID_INPUT(없음·빈 파일·이미지 아님), 401, 413 FILE_TOO_LARGE, 504 TIMEOUT(9초)",
+      "errors": "400 INVALID_INPUT(없음·빈 파일·이미지 아님), 401, 413 FILE_TOO_LARGE, 504 TIMEOUT(12초). BE AI 클라이언트는 연결 3초·읽기 15초(11/23), 터널 여유를 빼 AI는 12초",
       "privacy": "이미지·결과 저장·로그 안 함. 샘플은 레포 밖 C:\\dev\\data\\timetable-samples"
     },
     "GET /ai/v1/health": "인증 없음. kakaoClient(real|mock) 표시",
