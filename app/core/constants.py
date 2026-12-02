@@ -26,8 +26,9 @@ TRANSIT_SPEED_M_PER_MIN = 300  # 약 18km/h
 # - mood: "틀". 다른 항을 모두 합쳐도 뒤집지 못하는 큰 값이라, 요청한 분위기에 더 많이 맞는 장소가 항상 먼저 온다.
 #   (나머지 항의 합은 약 -1.5~4.5 범위, 분위기 7개 중 1개 차이 = 100/7 ≈ 14)
 # - 카테고리는 하드 필터라 통과한 장소는 모두 1.
-# - 틀 안에서는 평점이 가장 크게(2.0), 가격·거리(1.0), 개인 선호(PREF_WEIGHT 0.5) 순.
-SCORE_WEIGHTS = {"mood": 100.0, "category": 1.0, "rating": 2.0, "price": 1.0, "distance": 1.0}
+# - 틀 안에서는 평점·가까움(각 2.0), 가격(1.0), 개인 선호(PREF_WEIGHT 0.5) 순.
+# - distance: 12/02 1.0 → 2.0. 가까움 점수 = 1 − 거리/기준거리 (메인은 출발지·maxDistance, P2는 메인·400m 기준)
+SCORE_WEIGHTS = {"mood": 100.0, "category": 1.0, "rating": 2.0, "price": 1.0, "distance": 2.0}
 DEFAULT_RATING = 3.0  # 평점이 없는 장소의 중립값
 
 # 평점은 베이지안 평균으로 쓴다: 별점 RATING_PRIOR_COUNT개만큼 DEFAULT_RATING을 깔고 평균 (11/16 원기님 결정)

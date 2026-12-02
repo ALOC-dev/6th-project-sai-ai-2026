@@ -22,9 +22,10 @@ from app.core.constants import (
     SECOND_PLACE_MARGIN,
     SECOND_PLACE_PROB,
     SECOND_PLACE_RADIUS_M,
+    SCORE_WEIGHTS,
 )
 from app.schemas.recommendations import MoveSegment, RecommendationsRequest, Route, StaySegment
-from app.services.recommend_places import ScoredPlace, available_minutes
+from app.services.recommend_places import ScoredPlace, available_minutes, closeness
 from app.services.travel import KakaoBudgetExceeded, Leg, Point, TravelService, walk_minutes_for
 from app.services.types import Place, PlaceCatalog, haversine_m
 
@@ -226,15 +227,21 @@ def second_place_candidates(
     candidates: list[ScoredPlace],
     used_ids: set[int],
 ) -> list[Place]:
-    """P1 반경 400m 안, heavy 합 ≤ MAX_HEAVY_SUM, P1과 다른 세부 유형, 시간 식을 통과하는 P2 후보 (점수순)."""
-    out = []
+    """P1 반경 400m 안, heavy 합 ≤ MAX_HEAVY_SUM, P1과 다른 세부 유형, 시간 식을 통과하는 P2 후보.
+
+    순서(12/02): 점수의 가까움 항을 출발지 기준에서 P1 기준(400m)으로 바꿔 다시 매긴 점수순.
+    P2는 P1에서 걸어가므로 P1에 가까울수록 앞에 온다.
+    """
+    w = SCORE_WEIGHTS["distance"]
+    out: list[tuple[float, float, int, Place]] = []
     heavy1 = p1.stay_rule.heavy
     walk400 = walk_minutes_for(SECOND_PLACE_RADIUS_M)
     for sp in candidates:
         p2 = sp.place
         if p2.place_id == p1.place_id or p2.place_id in used_ids:
             continue
-        if haversine_m(p1.latitude, p1.longitude, p2.latitude, p2.longitude) > SECOND_PLACE_RADIUS_M:
+        d12 = haversine_m(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+        if d12 > SECOND_PLACE_RADIUS_M:
             continue
         if heavy1 + p2.stay_rule.heavy > MAX_HEAVY_SUM:
             continue
@@ -244,8 +251,10 @@ def second_place_candidates(
             continue
         if p1.price_min + p2.price_min > req.max_price:
             continue
-        out.append(p2)
-    return out
+        score = sp.score - w * closeness(sp.distance_m, req.max_distance) + w * closeness(d12, SECOND_PLACE_RADIUS_M)
+        out.append((-score, d12, p2.place_id, p2))
+    out.sort(key=lambda t: t[:3])
+    return [t[3] for t in out]
 
 
 def distinct_kind(p1: Place, p2: Place) -> bool:

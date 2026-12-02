@@ -120,8 +120,8 @@
         "직선 이동시간 + 최소 체류 ≤ T (returnToNextClass=true면 복귀 이동 포함)",
         "excludePlaceIds에 없음"
       ],
-      "score": "w1×분위기 일치 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리 + 개인 선호",
-      "ranking_frame": "11/16: 분위기 w1=100이라 어떤 항으로도 못 뒤집음 → ① 요청 분위기 더 많이 맞는 곳 ② 평점(w3=2, 베이지안 평균을 별1=0~별5=1로 환산) ③ 가격·거리(각 1) ④ 개인 선호(최대 ±0.5). 분위기 맞는 곳이 모자라면 덜 맞는 곳이 뒤에 붙음(빈 결과 방지)",
+      "score": "w1×분위기 일치 + w2×카테고리 + w3×평점 + w4×가격 여유 + w5×가까움 + 개인 선호. 가까움 = 1 − 출발지 직선거리/maxDistance (0~1)",
+      "ranking_frame": "11/16: 분위기 w1=100이라 어떤 항으로도 못 뒤집음 → ① 요청 분위기 더 많이 맞는 곳 ② 평점(w3=2, 베이지안 평균을 별1=0~별5=1로 환산) ③ 가까움(w5=2, 12/02 1→2) ④ 가격(1) ⑤ 개인 선호(최대 ±0.5). 분위기 맞는 곳이 모자라면 덜 맞는 곳이 뒤에 붙음(빈 결과 방지)",
       "output": "places 요청 상위 PLACE_LIST_COUNT, 루트 요청은 상위 CANDIDATE_COUNT를 build_routes로",
       "estimate_for_filter": "800m 초과 구간 직선 이동시간 = TRANSIT_WAIT 10분 + 거리/300m·분 (잠정, 실측 보정 예정)"
     },
@@ -141,7 +141,7 @@
         "time_rule": "남는시간 = T − 이동(출발→P1) − 최소체류(P1) − 이동(P1→도착); 남는시간 ≥ 1.3 × (도보시간(400m) + 최소체류(P2))",
         "principle": "12/02: 기본은 1곳에 오래 체류, 2곳은 다양성용",
         "when": "routeCount 1·3 공통, 루트마다 따로: P2 후보(시간 식·heavy·같은 종류 금지·가격 통과)가 있으면 ① 최대 체류까지 채워도 빈 시간 ≥ IDLE_FORCE_SECOND_MINUTES(40)이면 반드시 시도 ② 아니면 SECOND_PLACE_PROB(50%)로 시도. 못 채우면 1곳 그대로, 빈 시간은 복귀 여유",
-                "p2_pick": "P1 반경 400m 안 후보 점수순 최대 3곳 시도, 다른 루트에 이미 쓴 장소 제외",
+                "p2_pick": "P1 반경 400m 안 후보를 P2 점수순으로 최대 3곳 시도, 다른 루트에 이미 쓴 장소 제외. P2 점수(12/02) = 점수의 가까움 항을 P1 기준으로 바꿈: 점수 − w5×가까움(출발지) + w5×(1 − P1까지 거리/400m)",
         "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). CAFE·WALK heavy 0(12/02)이라 ENTERTAINMENT 세부 유형(heavy 4)은 카페·산책과만 묶임",
         "same_kind_ban": "한 루트에 같은 subType 2곳 금지(11/14), 같은 카테고리 2곳 금지(12/02, 카페+카페). 단 같은 카테고리라도 둘 다 subType이 있고 다르면 허용(PC방+노래방)",
         "recheck": "P2 고른 뒤 실제 이동시간으로 재확인, 안 맞으면 1곳으로",
@@ -192,7 +192,7 @@
     "MAX_KAKAO_CALLS_PER_REQUEST": [6, ""],
     "KAKAO_DAILY_LIMIT": [300, "env"],
     "REROLL_LIMIT": [3, "BE 적용, AI 참고"],
-    "SCORE_WEIGHTS": [{"mood": 100, "category": 1, "rating": 2, "price": 1, "distance": 1}, "11/16, rating 2.0은 확인 대기"],
+    "SCORE_WEIGHTS": [{"mood": 100, "category": 1, "rating": 2, "price": 1, "distance": 2}, "11/16, distance 12/02 1→2 (가까운 곳 우선)"],
     "RATING_PRIOR_COUNT": [5, "11/16"],
     "PREF_SELECT": [1, "11/16"],
     "PREF_REROLL / PREF_NOT_SELECTED": [-0.5, ""],

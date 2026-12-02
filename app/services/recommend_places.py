@@ -73,8 +73,15 @@ def bayesian_rating(avg: float | None, count: int) -> float:
     return (avg * n + DEFAULT_RATING * RATING_PRIOR_COUNT) / (n + RATING_PRIOR_COUNT)
 
 
+def closeness(distance_m: float, ref_m: float) -> float:
+    """가까움 점수 1 − 거리/기준거리 (0~1). 기준거리 이상이면 0."""
+    if ref_m <= 0:
+        return 0.0
+    return 1.0 - min(1.0, max(0.0, distance_m) / ref_m)
+
+
 def base_score(place: Place, distance_m: float, req: CommonRequest) -> float:
-    """w1×분위기 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리. 각 항은 0~1로 맞춘다.
+    """w1×분위기 + w2×카테고리 + w3×평점 + w4×가격 여유 + w5×가까움. 각 항은 0~1로 맞춘다.
 
     분위기 가중치가 아주 커서 순위는 사실상 (분위기 일치 수) → (평점·가격·거리·개인 선호) 순으로 정해진다.
     """
@@ -84,8 +91,8 @@ def base_score(place: Place, distance_m: float, req: CommonRequest) -> float:
     rating = (bayesian_rating(place.rating_avg, place.rating_count) - 1.0) / 4.0  # 별 1개 = 0, 5개 = 1
     price = (req.max_price - place.price_min) / req.max_price if req.max_price > 0 else 0.0
     price = min(1.0, max(0.0, price))
-    dist = min(1.0, distance_m / req.max_distance)
-    return w["mood"] * mood + w["category"] * category + w["rating"] * rating + w["price"] * price - w["distance"] * dist
+    near = closeness(distance_m, req.max_distance)  # 출발지 기준
+    return w["mood"] * mood + w["category"] * category + w["rating"] * rating + w["price"] * price + w["distance"] * near
 
 
 def final_score(base: float, place_id: int, prefs: PersonalPrefs) -> float:

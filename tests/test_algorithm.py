@@ -6,7 +6,7 @@ from datetime import time
 from app.clients.kakao import MockKakaoClient
 from app.core.codes import Category, Mood, ResultStatus, SubType
 from app.schemas.recommendations import RecommendationsRequest, StaySegment
-from app.services.build_routes import allocate_stays, build_routes
+from app.services.build_routes import allocate_stays, build_routes, second_place_candidates
 from app.services.recommend_places import recommend_places
 from app.services.travel import TravelService
 from app.services.types import PersonalPrefs, PlaceCatalog
@@ -329,3 +329,38 @@ def test_route_count_3_doubles_without_three_categories(monkeypatch):
     assert any(route.main_place_count == 2 for route in result.routes)
     ids = [s.place_id for route in result.routes for s in route.segments if isinstance(s, StaySegment)]
     assert len(ids) == len(set(ids))
+
+
+# ---------------------------------------------------------------- 가까움 점수 (12/02)
+
+
+def test_closeness_weight_beats_small_rating_gap():
+    """가까움 가중치 2: 800m 더 가까우면(0.8) 베이지안 평점 4.0 vs 3.0 차이(0.5)를 이긴다."""
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 1000, rating_avg=5.0, rating_count=5),  # 베이지안 4.0
+        make_place(2, Category.CAFE, 200),  # 평점 없음 = 3.0
+    ])
+    ids = [sp.place.place_id for sp in recommend_places(req(), catalog)]
+    assert ids == [2, 1]
+
+
+def test_closeness_never_beats_mood():
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 1900, moods=frozenset({Mood.CALM})),
+        make_place(2, Category.CAFE, 100, moods=frozenset({Mood.HIP})),
+    ])
+    ids = [sp.place.place_id for sp in recommend_places(req(), catalog)]
+    assert ids == [1, 2]
+
+
+def test_second_place_ranked_by_distance_from_main():
+    """P2는 출발지가 아니라 P1에서 가까운 순으로 고른다."""
+    p1 = make_place(1, Category.CAFE, 600)
+    near_origin = make_place(2, Category.WALK, 300, price_min=0, price_max=0)  # P1에서 300m
+    near_main = make_place(3, Category.REST, 650, price_min=0, price_max=0)  # P1에서 50m
+    catalog = PlaceCatalog([p1, near_origin, near_main])
+    r = req(routeCount=1, mainPlaceId=1, categories=["CAFE", "WALK", "REST"])
+    candidates = recommend_places(r, catalog)
+    assert [sp.place.place_id for sp in candidates if sp.place.place_id != 1] == [2, 3]  # 출발지 기준이면 2가 앞
+    options = second_place_candidates(r, p1, 200, candidates, set())
+    assert [p.place_id for p in options] == [3, 2]
