@@ -116,8 +116,9 @@ def test_route_count_1_two_places_when_time_allows():
     assert stays[0].place_id == 1  # 출발지에 더 가까운 곳 먼저
 
 
-def test_two_places_margin_boundary():
-    """남는시간이 1.3 × (도보 400m + P2 최소)보다 작으면 메인 1곳."""
+def test_two_places_margin_boundary(monkeypatch):
+    """남는시간이 1.3 × (도보 400m + P2 최소)보다 작으면 메인 1곳. (확률은 1로 고정해 시간 식만 본다)"""
+    monkeypatch.setattr("app.services.build_routes.SECOND_PLACE_PROB", 1.0)
     catalog = PlaceCatalog([
         make_place(1, Category.CAFE, 100),
         make_place(2, Category.WALK, 150, price_min=0, price_max=0),
@@ -134,9 +135,9 @@ def test_two_places_margin_boundary():
 def test_heavy_sum_over_limit_stays_single():
     catalog = PlaceCatalog([
         make_place(1, Category.ENTERTAINMENT, 200, sub_type=SubType.ESCAPE_ROOM),  # heavy 4
-        make_place(2, Category.CAFE, 250),  # heavy 1 → 합 5 > 4
+        make_place(2, Category.RESTAURANT, 250),  # heavy 1 → 합 5 > 4
     ])
-    r = req(routeCount=1, mainPlaceId=1, categories=["ENTERTAINMENT", "CAFE"], freeTimeEndAt="2026-11-16T18:00:00")
+    r = req(routeCount=1, mainPlaceId=1, categories=["ENTERTAINMENT", "RESTAURANT"], freeTimeEndAt="2026-11-16T18:00:00")
     assert run(r, catalog)[0].routes[0].main_place_count == 1
 
 
@@ -274,8 +275,57 @@ def test_same_subtype_never_paired():
     assert run(r, catalog)[0].routes[0].main_place_count == 1
 
 
-def test_same_category_without_subtype_can_pair():
-    """세부 유형이 없는 카페 + 카페는 이 규칙에 걸리지 않는다."""
+def test_same_category_never_paired():
+    """12/02: 세부 유형이 없는 같은 카테고리(카페 + 카페)도 한 루트에 넣지 않는다."""
     catalog = PlaceCatalog([make_place(1, Category.CAFE, 200), make_place(2, Category.CAFE, 250)])
     r = req(routeCount=1, mainPlaceId=1, categories=["CAFE"], freeTimeEndAt="2026-11-16T18:00:00")
+    assert run(r, catalog)[0].routes[0].main_place_count == 1
+
+
+def test_cafe_heavy_zero_pairs_with_heavy_four():
+    """12/02: CAFE heavy 0 → 방탈출(4) + 카페(0) = 4 ≤ 4 → 메인 2곳."""
+    catalog = PlaceCatalog([
+        make_place(1, Category.ENTERTAINMENT, 200, sub_type=SubType.ESCAPE_ROOM),
+        make_place(2, Category.CAFE, 250),
+    ])
+    r = req(routeCount=1, mainPlaceId=1, categories=["ENTERTAINMENT", "CAFE"], freeTimeEndAt="2026-11-16T18:00:00")
     assert run(r, catalog)[0].routes[0].main_place_count == 2
+
+
+def test_big_idle_forces_second_place(monkeypatch):
+    """12/02: 최대 체류까지 채워도 40분 이상 비면 확률(0으로 고정)과 무관하게 2곳."""
+    monkeypatch.setattr("app.services.build_routes.SECOND_PLACE_PROB", 0.0)
+    catalog = PlaceCatalog([
+        make_place(1, Category.RESTAURANT, 200),  # 최대 70분
+        make_place(2, Category.WALK, 250, price_min=0, price_max=0),
+    ])
+    r = req(routeCount=1, mainPlaceId=1, categories=["RESTAURANT", "WALK"], freeTimeEndAt="2026-11-16T15:00:00")
+    assert run(r, catalog)[0].routes[0].main_place_count == 2
+
+
+def test_small_idle_follows_probability(monkeypatch):
+    """빈 시간이 40분 미만이면 확률로만 2곳: 0이면 1곳, 1이면 2곳."""
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 200),  # 최대 120분, T≈105 → 빈 시간 없음
+        make_place(2, Category.WALK, 250, price_min=0, price_max=0),
+    ])
+    r = req(routeCount=1, mainPlaceId=1, categories=["CAFE", "WALK"], freeTimeEndAt="2026-11-16T14:00:00")
+    monkeypatch.setattr("app.services.build_routes.SECOND_PLACE_PROB", 0.0)
+    assert run(r, catalog)[0].routes[0].main_place_count == 1
+    monkeypatch.setattr("app.services.build_routes.SECOND_PLACE_PROB", 1.0)
+    assert run(r, catalog)[0].routes[0].main_place_count == 2
+
+
+def test_route_count_3_doubles_without_three_categories(monkeypatch):
+    """12/02: 카테고리 2개만 골라도 루트3에서 2곳 루트가 나올 수 있다 (P2는 루트끼리 겹치지 않음)."""
+    monkeypatch.setattr("app.services.build_routes.SECOND_PLACE_PROB", 1.0)
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 200, bearing=0),
+        make_place(2, Category.WALK, 260, bearing=10, price_min=0, price_max=0),
+        make_place(3, Category.CAFE, 220, bearing=180),
+        make_place(4, Category.WALK, 280, bearing=190, price_min=0, price_max=0),
+    ])
+    result, _ = run(req(categories=["CAFE", "WALK"], freeTimeEndAt="2026-11-16T14:00:00"), catalog)
+    assert any(route.main_place_count == 2 for route in result.routes)
+    ids = [s.place_id for route in result.routes for s in route.segments if isinstance(s, StaySegment)]
+    assert len(ids) == len(set(ids))

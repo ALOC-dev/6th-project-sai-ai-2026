@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-24",
+    "version": "2026-12-02",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -139,11 +139,11 @@
       },
       "2_second_place": {
         "time_rule": "남는시간 = T − 이동(출발→P1) − 최소체류(P1) − 이동(P1→도착); 남는시간 ≥ 1.3 × (도보시간(400m) + 최소체류(P2))",
-        "routeCount_1": "시간 식 AND heavy 규칙 모두 통과하면 항상 2곳, 하나라도 걸리면 1곳",
-        "routeCount_3": "카테고리 ≥3개일 때만, 통과한 루트 중 최대 1개를 50% 확률로 2곳",
-        "p2_pick": "P1 반경 400m 안 후보에서, 다른 루트 카테고리와 무관하게",
-        "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). 결과적으로 ENTERTAINMENT 세부 유형(heavy 4)은 어떤 장소와도 안 묶임",
-        "same_subtype_ban": "한 루트에 같은 subType 2곳 금지 (11/14). subType 없는 장소끼리(카페+카페)는 무관",
+        "principle": "12/02: 기본은 1곳에 오래 체류, 2곳은 다양성용",
+        "when": "routeCount 1·3 공통, 루트마다 따로: P2 후보(시간 식·heavy·같은 종류 금지·가격 통과)가 있으면 ① 최대 체류까지 채워도 빈 시간 ≥ IDLE_FORCE_SECOND_MINUTES(40)이면 반드시 시도 ② 아니면 SECOND_PLACE_PROB(50%)로 시도. 못 채우면 1곳 그대로, 빈 시간은 복귀 여유",
+                "p2_pick": "P1 반경 400m 안 후보 점수순 최대 3곳 시도, 다른 루트에 이미 쓴 장소 제외",
+        "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). CAFE·WALK heavy 0(12/02)이라 ENTERTAINMENT 세부 유형(heavy 4)은 카페·산책과만 묶임",
+        "same_kind_ban": "한 루트에 같은 subType 2곳 금지(11/14), 같은 카테고리 2곳 금지(12/02, 카페+카페). 단 같은 카테고리라도 둘 다 subType이 있고 다르면 허용(PC방+노래방)",
         "recheck": "P2 고른 뒤 실제 이동시간으로 재확인, 안 맞으면 1곳으로",
         "order": "출발지에 가까운 곳 먼저",
         "seed": "난수 시드 = requestId (재현용)"
@@ -186,7 +186,8 @@
     "WALK_DETOUR_OFFSET_M": [60, "11/23 OSM 보정"],
     "SECOND_PLACE_RADIUS_M": [400, "확정"],
     "SECOND_PLACE_MARGIN": [1.3, "확정"],
-    "SECOND_PLACE_PROB": [0.5, "routeCount=3에만"],
+    "SECOND_PLACE_PROB": [0.5, "12/02 routeCount 1·3 모두, 루트마다"],
+    "IDLE_FORCE_SECOND_MINUTES": [40, "12/02 빈 시간이 이 이상이면 확률 없이 2곳 시도"],
     "MAX_HEAVY_SUM": [4, "확정 11/16"],
     "MAX_KAKAO_CALLS_PER_REQUEST": [6, ""],
     "KAKAO_DAILY_LIMIT": [300, "env"],
@@ -203,14 +204,14 @@
 
   "stay_rules": {
     "_columns": ["최소분", "최대분", "heavy", "STAY_WEIGHT"],
-    "_status": "체류·STAY_WEIGHT는 초안(PLAY 최소 30분만 확정, 원기님이 값 줄 예정). heavy는 확정",
+    "_status": "체류 최소~최대·heavy 확정(12/02 원기님 표, CAFE·WALK heavy 0, BBOBGI 20~40·DANG_GU 40~60·GONG_BANG 50~90). STAY_WEIGHT만 초안",
     "category": {
       "STUDY": [60, 180, 1, 3],
-      "CAFE": [40, 120, 1, 2],
+      "CAFE": [40, 120, 0, 2],
       "RESTAURANT": [40, 70, 1, 1],
       "REST": [20, 60, 3, 1],
       "ENTERTAINMENT": [120, 150, 5, 1],
-      "WALK": [20, 60, 1, 1],
+      "WALK": [20, 60, 0, 1],
       "SHOPPING": [30, 90, 3, 1],
       "PLAY": [30, 120, 3, 2]
     },
@@ -224,9 +225,9 @@
       "EXHIBITION": [40, 90, 4],
       "CINEMA": [120, 150, 4],
       "COMIC_CAFE": [60, 150, 4],
-      "DANG_GU": [60, 120, 4],
-      "BBOBGI": [30, 60, 2],
-      "GONG_BANG": [60, 150, 4],
+      "DANG_GU": [40, 60, 4],
+      "BBOBGI": [20, 40, 2],
+      "GONG_BANG": [50, 90, 4],
       "SHOPPING_STREET": [30, 90, 3]
     }
   },
@@ -328,7 +329,7 @@
   },
 
   "open_questions": [
-    "카테고리·세부 유형별 최소/최대 체류, STAY_WEIGHT (원기님 값 대기)",
+    "STAY_WEIGHT 값 (체류 최소/최대는 12/02 확정)",
     "SCORE_WEIGHTS의 rating 2.0 확인",
     "분위기 태그 30곳 초안 검수",
     "PLACE_LIST_COUNT(10), CANDIDATE_COUNT(20) 확정",

@@ -16,6 +16,7 @@ from app.core.codes import ResultStatus, TransportMode
 from app.core.constants import (
     BUFFER_MINUTES,
     CATEGORY_LABELS,
+    IDLE_FORCE_SECOND_MINUTES,
     MAX_HEAVY_SUM,
     MOOD_LABELS,
     SECOND_PLACE_MARGIN,
@@ -237,8 +238,7 @@ def second_place_candidates(
             continue
         if heavy1 + p2.stay_rule.heavy > MAX_HEAVY_SUM:
             continue
-        # 한 루트에 같은 세부 유형 2곳은 넣지 않는다 (예: 노래방 + 노래방, 11/14 결정)
-        if p1.sub_type is not None and p1.sub_type == p2.sub_type:
+        if not distinct_kind(p1, p2):
             continue
         if remaining < SECOND_PLACE_MARGIN * (walk400 + p2.stay_rule.min_minutes):
             continue
@@ -246,6 +246,27 @@ def second_place_candidates(
             continue
         out.append(p2)
     return out
+
+
+def distinct_kind(p1: Place, p2: Place) -> bool:
+    """한 루트에 같은 종류 2곳은 넣지 않는다.
+    같은 세부 유형 금지(11/14, 예: 노래방+노래방), 같은 카테고리 금지(12/02, 예: 카페+카페).
+    단 같은 카테고리라도 둘 다 세부 유형이 있고 서로 다르면 허용 (예: PC방+노래방)."""
+    if p1.category != p2.category:
+        return True
+    return p1.sub_type is not None and p2.sub_type is not None and p1.sub_type != p2.sub_type
+
+
+def idle_minutes(req: RecommendationsRequest, plan: RoutePlan) -> float:
+    """체류를 최대까지 채우고도 남는 시간 (복귀 여유로 돌아가는 몫)."""
+    return available_minutes(req) - sum(leg.minutes for leg in plan.legs) - sum(plan.stays)
+
+
+def wants_second(req: RecommendationsRequest, plan: RoutePlan, rng: random.Random) -> bool:
+    """12/02 규칙: 기본은 1곳에 오래. 2곳은 50% 확률, 단 빈 시간이 크면 확률 없이 시도."""
+    if idle_minutes(req, plan) >= IDLE_FORCE_SECOND_MINUTES:
+        return True
+    return rng.random() < SECOND_PLACE_PROB
 
 
 async def plan_single(req: RecommendationsRequest, p1: Place, travel: TravelService) -> tuple[RoutePlan | None, float]:
@@ -362,27 +383,19 @@ async def build_routes(
         plans = await _pick_mains_three(req, candidates, travel, errors)
     used = {p.place_id for plan, _, _ in plans for p in plan.places}
 
-    # ② 메인 2곳
-    if req.route_count == 1 and plans:
-        plan, remaining, p1 = plans[0]
+    # ② 메인 2곳 (12/02: routeCount 1·3 공통, 루트마다 따로 판단. 카테고리 개수 조건 없음)
+    # P2 후보가 없으면 난수를 쓰지 않아 다른 루트의 판단이 흔들리지 않는다
+    for idx, (plan, remaining, p1) in enumerate(plans):
+        options = second_place_candidates(req, p1, remaining, candidates, used)
+        if not options or not wants_second(req, plan, rng):
+            continue
         # 첫 P2가 실제 시간·영업시간에서 걸리면 다음 후보까지 최대 3곳 시도 (P1↔P2는 도보 추정이라 추가 호출 거의 없음)
-        for p2 in second_place_candidates(req, p1, remaining, candidates, used)[:3]:
-            double = await _try_double(req, p1, p2, travel)
-            if double is not None:
-                plans[0] = (double, remaining, p1)
-                break
-    elif req.route_count == 3 and len(req.categories) >= 3 and plans:
-        eligible = []
-        for idx, (plan, remaining, p1) in enumerate(plans):
-            options = second_place_candidates(req, p1, remaining, candidates, used)
-            if options:
-                eligible.append((idx, options[0]))
-        if eligible and rng.random() < SECOND_PLACE_PROB:
-            idx, p2 = rng.choice(eligible)
-            plan, remaining, p1 = plans[idx]
+        for p2 in options[:3]:
             double = await _try_double(req, p1, p2, travel)
             if double is not None:
                 plans[idx] = (double, remaining, p1)
+                used.add(p2.place_id)
+                break
 
     # 루트를 하나도 못 만들었고 원인이 카카오 오류라면 502 (호출 상한 초과만 있었으면 NO_RESULT)
     real_errors = [e for e in errors if not isinstance(e, KakaoBudgetExceeded)]
