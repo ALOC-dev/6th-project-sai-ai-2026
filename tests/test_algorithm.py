@@ -374,3 +374,23 @@ def test_split_uncertain_name():
     assert split_uncertain_name("카페(가격불분명)") == ("카페", False, True)
     assert split_uncertain_name("망우로30") == ("망우로30", False, False)
     assert split_uncertain_name("(영업시간불분명)") == ("(영업시간불분명)", True, False)  # 이름이 비면 원래 이름
+
+
+def test_kakao_same_leg_called_once_per_request():
+    """같은 요청 안에서 같은 출발·도착 구간은 카카오를 한 번만 부른다 (요청 범위 메모리, 저장 안 함)."""
+    from collections import Counter
+
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 1500, 90),
+        make_place(2, Category.WALK, 1600, 100, price_min=0, price_max=0),
+        make_place(3, Category.RESTAURANT, 1500, 0),
+        make_place(4, Category.CAFE, 1550, 10),
+        make_place(5, Category.WALK, 1500, 180, price_min=0, price_max=0),
+        make_place(6, Category.CAFE, 1650, 185),
+    ])
+    common = dict(categories=["CAFE", "RESTAURANT", "WALK"], maxDistance=3000, freeTimeEndAt="2026-11-16T17:00:00")
+    for rid in range(1, 11):
+        for kw in ({"routeCount": 3}, {"routeCount": 1, "mainPlaceId": 1}):
+            kakao = MockKakaoClient()
+            run(req(requestId=rid, **common, **kw), catalog, kakao)
+            assert all(n == 1 for n in Counter(kakao.calls).values())
