@@ -32,6 +32,13 @@ def test_parse_real_shape():
     assert len(r.path) == 4  # 구간 경계의 같은 점은 한 번만
 
 
+def test_parse_fare_min_max():
+    # 노선 후보가 여럿이면 카카오가 요금을 {"min", "max"}로 준다 (11/23 실제 응답에서 확인)
+    data = {"routes": [{"properties": {"totalTime": 1034, "totalDistance": 1596, "transfers": 1,
+                                       "fare": {"min": 1500, "max": 2500}}, "steps": []}]}
+    assert parse_public_transit(data).fare == 1500
+
+
 @pytest.mark.parametrize("bad", [[], {"routes": []}, {"routes": [{"properties": {"totalTime": "abc"}}]},
                                  {"routes": [{"properties": {"totalTime": 60}, "steps": [{"path": {"points": [["a", "b"]]}}]}]}])
 def test_parse_bad_shapes_raise_kakao_error(bad):

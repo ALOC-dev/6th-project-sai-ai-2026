@@ -18,6 +18,7 @@ from app.core.constants import (
     TRANSIT_SPEED_M_PER_MIN,
     TRANSIT_WAIT_MINUTES,
     WALK_DETOUR_FACTOR,
+    WALK_DETOUR_OFFSET_M,
     WALK_SPEED_M_PER_MIN,
     WALK_THRESHOLD_M,
 )
@@ -50,8 +51,13 @@ class Leg:
         return math.ceil(self.duration_seconds / 60)
 
 
+def walk_distance_for(straight_m: float) -> float:
+    """직선거리 → 보행거리 추정 (OSM 보행망 보정, 11/23)."""
+    return straight_m * WALK_DETOUR_FACTOR + WALK_DETOUR_OFFSET_M
+
+
 def walk_minutes_for(straight_m: float) -> float:
-    return straight_m * WALK_DETOUR_FACTOR / WALK_SPEED_M_PER_MIN
+    return walk_distance_for(straight_m) / WALK_SPEED_M_PER_MIN
 
 
 def rough_minutes_for(straight_m: float) -> float:
@@ -68,7 +74,7 @@ def estimate_walk(origin: Point, dest: Point) -> Leg:
         origin=origin,
         dest=dest,
         duration_seconds=int(round(walk_minutes_for(straight) * 60)),
-        distance_m=int(round(straight * WALK_DETOUR_FACTOR)),
+        distance_m=int(round(walk_distance_for(straight))),
         fare=None,
         transfers=None,
         route_summary=None,
@@ -85,6 +91,14 @@ class TravelService:
         self._kakao = kakao
         self._cache: dict[tuple[Point, Point], asyncio.Task[Leg]] = {}
         self.kakao_calls = 0
+
+    def needs_call(self, origin: Point, dest: Point) -> bool:
+        """이 구간을 계산하려면 카카오를 새로 불러야 하는지 (도보 거리도, 이미 부른 구간도 아니면)."""
+        return haversine_m(*origin, *dest) > WALK_THRESHOLD_M and (origin, dest) not in self._cache
+
+    @property
+    def calls_left(self) -> int:
+        return max(0, MAX_KAKAO_CALLS_PER_REQUEST - self.kakao_calls)
 
     async def leg(self, origin: Point, dest: Point, *, force_walk: bool = False) -> Leg:
         if force_walk or haversine_m(*origin, *dest) <= WALK_THRESHOLD_M:

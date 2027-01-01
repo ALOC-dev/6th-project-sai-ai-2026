@@ -22,6 +22,8 @@ class PlaceItem(CamelModel):
     price_max: int = Field(description="1인 최대 비용(원)")
     distance: int = Field(description="출발지 직선거리(m)")
     rating: float | None = Field(default=None, description="앱 평점 평균, 없으면 null")
+    hours_uncertain: bool = Field(default=False, description="영업시간이 확인 안 된 추정값이면 true")
+    price_uncertain: bool = Field(default=False, description="가격이 확인 안 된 추정값이면 true")
 
 
 class PlacesResponse(CamelModel):

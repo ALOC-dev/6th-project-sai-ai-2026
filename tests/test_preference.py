@@ -191,3 +191,61 @@ def test_rating_decides_within_frame():
         make_place(2, Category.CAFE, 700, rating_avg=4.5, rating_count=30),
     ]
     assert _rank(places) == [2, 1]
+
+
+def record(client: TestClient, request_id: int, routes: list[list[int]]) -> None:
+    """루트 추천 한 회차를 기록한 것처럼 넣는다. routes[i] = routeOrder i+1의 장소들."""
+    with client.app.state.session_factory() as s:
+        repository.record_shown(s, request_id, [(pid, i + 1, True) for i, pids in enumerate(routes) for pid in pids])
+        s.commit()
+
+
+def test_tab_main_only_select_does_not_penalize_same_route_p2(client: TestClient):
+    """탭: 루트가 메인(1)+P2(5)인데 BE는 메인만 보낸다 → 메인 +1, P2는 감점 없음."""
+    record(client, 700, [[1, 5]])
+    post(client, requestId=700, placeIds=[1])
+    assert scores(client, 1) == {1: 1.0}
+
+
+def test_chat_two_place_route_select_penalizes_only_other_routes(client: TestClient):
+    """채팅방: 루트 장소 전부를 보낸다 → 고른 루트는 기록만, 다른 루트 장소만 −0.5."""
+    record(client, 701, [[1, 5], [2], [3, 4]])
+    post(client, userIds=[1, 2], requestId=701, placeIds=[1, 5])
+    for uid in (1, 2):
+        assert scores(client, uid) == {2: -0.5, 3: -0.5, 4: -0.5}
+
+
+def test_chat_partial_route_select_keeps_whole_route(client: TestClient):
+    """2곳 루트 중 1곳만 와도 같은 루트의 다른 장소는 감점하지 않는다."""
+    record(client, 702, [[1, 5], [2]])
+    post(client, requestId=702, placeIds=[5])
+    assert scores(client, 1) == {5: 1.0, 2: -0.5}
+
+
+def test_rerolled_batch_is_not_penalized_again(client: TestClient):
+    """리롤 전 회차 장소는 REROLL −0.5만 받고, SELECT 때 미선택 감점을 또 받지 않는다."""
+    record(client, 703, [[1], [2], [3]])
+    post(client, requestId=703, type="REROLL", placeIds=[1, 2, 3])
+    record(client, 703, [[4], [5, 6]])  # 같은 requestId로 다시 추천 (routeOrder 1·2가 되풀이됨)
+    post(client, requestId=703, placeIds=[4])
+    assert scores(client, 1) == {1: -0.5, 2: -0.5, 3: -0.5, 4: 1.0, 5: -0.5, 6: -0.5}
+
+
+def test_shown_batch_no_column_is_added_to_old_db(tmp_path):
+    """01/02 전 DB(recommendation_shown에 batch_no 없음)도 서버 시작 때 칸이 붙고, 옛 행은 한 회차로 본다."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from app.db.session import init_db
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with engine.begin() as c:
+        c.execute(text("CREATE TABLE recommendation_shown (id INTEGER PRIMARY KEY, request_id BIGINT, place_id BIGINT, route_order INTEGER, is_main BOOLEAN)"))
+        c.execute(text("INSERT INTO recommendation_shown (request_id, place_id, route_order, is_main) VALUES (9, 1, 1, 1), (9, 5, 1, 1), (9, 2, 2, 1)"))
+    init_db(engine)
+    with Session(engine) as s:
+        assert repository.not_selected_place_ids(s, 9, [1]) == [2]
+        repository.record_shown(s, 9, [(3, 1, True)])
+        s.commit()
+        assert s.execute(text("SELECT batch_no FROM recommendation_shown WHERE place_id = 3")).scalar() == 1
+    engine.dispose()

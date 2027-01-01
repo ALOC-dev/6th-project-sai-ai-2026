@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-11-21",
+    "version": "2027-01-02",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -72,7 +72,7 @@
       "place_moods": "placeId, moodCode",
       "place_hours": "placeId, dayOfWeek, openTime, closeTime, breakStart?, breakEnd? (11/20 추가: 브레이크타임 중엔 영업 안 함으로 판단. 팀 ERD와 무관한 sai_ai 내부 테이블. 기존 DB는 서버 시작 시 두 칸을 NULL로 추가)",
       "user_place_pref": "userId+placeId(PK), score, lastRecommendedAt, updatedAt (행동 있었던 장소만)",
-      "recommendation_shown": "requestId, placeId, routeOrder, isMain (미선택 감점·리롤용)",
+      "recommendation_shown": "requestId, placeId, routeOrder, isMain, batchNo? (미선택 감점·리롤용. batchNo = 같은 requestId 안 추천 회차 1,2,3…, 01/02 추가. 기존 DB는 서버 시작 시 NULL 칸으로 추가, NULL 행은 한 회차로 봄)",
       "feedback_events": "id, userId, requestId, type, placeId, value, occurredAt (원본 로그)"
     },
     "import_rules": [
@@ -120,8 +120,8 @@
         "직선 이동시간 + 최소 체류 ≤ T (returnToNextClass=true면 복귀 이동 포함)",
         "excludePlaceIds에 없음"
       ],
-      "score": "w1×분위기 일치 + w2×카테고리 + w3×평점 + w4×가격 여유 − w5×이동거리 + 개인 선호",
-      "ranking_frame": "11/16: 분위기 w1=100이라 어떤 항으로도 못 뒤집음 → ① 요청 분위기 더 많이 맞는 곳 ② 평점(w3=2, 베이지안 평균을 별1=0~별5=1로 환산) ③ 가격·거리(각 1) ④ 개인 선호(최대 ±0.5). 분위기 맞는 곳이 모자라면 덜 맞는 곳이 뒤에 붙음(빈 결과 방지)",
+      "score": "w1×분위기 일치 + w2×카테고리 + w3×평점 + w4×가격 여유 + w5×가까움 + 개인 선호. 가까움 = 1 − 출발지 직선거리/maxDistance (0~1)",
+      "ranking_frame": "11/16: 분위기 w1=100이라 어떤 항으로도 못 뒤집음 → ① 요청 분위기 더 많이 맞는 곳 ② 평점(w3=2, 베이지안 평균을 별1=0~별5=1로 환산) ③ 가까움(w5=2, 12/02 1→2) ④ 가격(1) ⑤ 개인 선호(최대 ±0.5). 분위기 맞는 곳이 모자라면 덜 맞는 곳이 뒤에 붙음(빈 결과 방지)",
       "output": "places 요청 상위 PLACE_LIST_COUNT, 루트 요청은 상위 CANDIDATE_COUNT를 build_routes로",
       "estimate_for_filter": "800m 초과 구간 직선 이동시간 = TRANSIT_WAIT 10분 + 거리/300m·분 (잠정, 실측 보정 예정)"
     },
@@ -139,17 +139,18 @@
       },
       "2_second_place": {
         "time_rule": "남는시간 = T − 이동(출발→P1) − 최소체류(P1) − 이동(P1→도착); 남는시간 ≥ 1.3 × (도보시간(400m) + 최소체류(P2))",
-        "routeCount_1": "시간 식 AND heavy 규칙 모두 통과하면 항상 2곳, 하나라도 걸리면 1곳",
-        "routeCount_3": "카테고리 ≥3개일 때만, 통과한 루트 중 최대 1개를 50% 확률로 2곳",
-        "p2_pick": "P1 반경 400m 안 후보에서, 다른 루트 카테고리와 무관하게",
-        "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). 결과적으로 ENTERTAINMENT 세부 유형(heavy 4)은 어떤 장소와도 안 묶임",
-        "same_subtype_ban": "한 루트에 같은 subType 2곳 금지 (11/14). subType 없는 장소끼리(카페+카페)는 무관",
+        "principle": "12/02: 기본은 1곳에 오래 체류, 2곳은 다양성용",
+        "when": "routeCount 1·3 공통, 루트마다 따로: P2 후보(시간 식·heavy·같은 종류 금지·가격 통과)가 있으면 ① 최대 체류까지 채워도 빈 시간 ≥ IDLE_FORCE_SECOND_MINUTES(40)이면 반드시 시도 ② 아니면 SECOND_PLACE_PROB(50%)로 시도. 못 채우면 1곳 그대로, 빈 시간은 복귀 여유",
+                "p2_pick": "P1 반경 400m 안 후보를 P2 점수순으로 최대 3곳 시도, 다른 루트에 이미 쓴 장소 제외. P2 점수(12/02) = 점수의 가까움 항을 P1 기준으로 바꿈: 점수 − w5×가까움(출발지) + w5×(1 − P1까지 거리/400m)",
+        "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). CAFE·WALK heavy 0(12/02)이라 ENTERTAINMENT 세부 유형(heavy 4)은 카페·산책과만 묶임",
+        "same_kind_ban": "한 루트에 같은 subType 2곳 금지(11/14), 같은 카테고리 2곳 금지(12/02, 카페+카페). 단 같은 카테고리라도 둘 다 subType이 있고 다르면 허용(PC방+노래방)",
         "recheck": "P2 고른 뒤 실제 이동시간으로 재확인, 안 맞으면 1곳으로",
+        "kakao_budget": "01/02: 2곳 루트에 새로 필요한 카카오 호출이 요청당 남은 횟수(MAX_KAKAO_CALLS_PER_REQUEST)를 넘으면 그 P2는 시도하지 않음. 메인이 모두 먼 채팅방은 1곳 루트로 두고 남는 시간은 복귀 여유. 상한은 올리지 않음",
         "order": "출발지에 가까운 곳 먼저",
         "seed": "난수 시드 = requestId (재현용)"
       },
       "3_travel_time": {
-        "walk": "직선 ≤ 800m: 직선×1.3 ÷ 75m/분, 카카오 호출 없음, pathSource=ESTIMATE, path는 2점",
+        "walk": "직선 ≤ 800m: (직선×1.3 + 60m) ÷ 67m/분 (11/23 OSM 보행망 보정), 카카오 호출 없음, pathSource=ESTIMATE, path는 2점",
         "transit": "직선 > 800m: 카카오 대중교통, pathSource=KAKAO, path.points 그대로",
         "p1_p2": "항상 도보 추정",
         "dedupe": "같은 출발·도착 쌍은 요청 범위 dict로 1회, 독립 호출은 asyncio.gather"
@@ -163,8 +164,8 @@
       "personal_score_per_place": {
         "RATING": "(r−3)×2 = −4~+4. 장소 ratingAvg·ratingCount 갱신. 재평가는 교체(합산 아님)",
         "SELECT_tab": "+1 (루트가 2곳이어도 직접 고른 장소에 반영)",
-        "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만",
-        "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함",
+        "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만(점수 0). 01/02: 기록만 하는 2곳 이상 SELECT도 행동 수 n에 1회로 셈(사용자가 실제로 고른 행동이므로)",
+        "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함. 01/02: 대상은 고른 장소가 나온 회차(batchNo)의 다른 루트 장소만. 고른 루트(같은 회차·routeOrder)의 장소는 placeIds에 없어도 제외(탭은 메인만, 채팅방은 전부 보내므로 P2 감점 방지). 리롤 전 회차 장소는 REROLL −0.5만 받고 다시 감점 안 함. 고른 장소가 기록에 없으면 마지막 회차 기준",
         "REROLL": "보여준 장소 −0.5"
       },
       "dedupe": "같은 (사용자, 요청, 종류, 장소) 피드백은 한 번만 반영 (BE 재시도 대비)",
@@ -182,15 +183,17 @@
     "CANDIDATE_COUNT": [20, "잠정"],
     "PLACE_LIST_COUNT": [10, "잠정, FE 확정 필요"],
     "WALK_THRESHOLD_M": [800, "확정"],
-    "WALK_SPEED_M_PER_MIN": [75, "우회계수 1.3"],
+    "WALK_SPEED_M_PER_MIN": [67, "11/23 확정, 우회계수 1.3"],
+    "WALK_DETOUR_OFFSET_M": [60, "11/23 OSM 보정"],
     "SECOND_PLACE_RADIUS_M": [400, "확정"],
     "SECOND_PLACE_MARGIN": [1.3, "확정"],
-    "SECOND_PLACE_PROB": [0.5, "routeCount=3에만"],
+    "SECOND_PLACE_PROB": [0.5, "12/02 routeCount 1·3 모두, 루트마다"],
+    "IDLE_FORCE_SECOND_MINUTES": [40, "12/02 빈 시간이 이 이상이면 확률 없이 2곳 시도"],
     "MAX_HEAVY_SUM": [4, "확정 11/16"],
     "MAX_KAKAO_CALLS_PER_REQUEST": [6, ""],
     "KAKAO_DAILY_LIMIT": [300, "env"],
     "REROLL_LIMIT": [3, "BE 적용, AI 참고"],
-    "SCORE_WEIGHTS": [{"mood": 100, "category": 1, "rating": 2, "price": 1, "distance": 1}, "11/16, rating 2.0은 확인 대기"],
+    "SCORE_WEIGHTS": [{"mood": 100, "category": 1, "rating": 2, "price": 1, "distance": 2}, "11/16, distance 12/02 1→2 (가까운 곳 우선)"],
     "RATING_PRIOR_COUNT": [5, "11/16"],
     "PREF_SELECT": [1, "11/16"],
     "PREF_REROLL / PREF_NOT_SELECTED": [-0.5, ""],
@@ -202,14 +205,14 @@
 
   "stay_rules": {
     "_columns": ["최소분", "최대분", "heavy", "STAY_WEIGHT"],
-    "_status": "체류·STAY_WEIGHT는 초안(PLAY 최소 30분만 확정, 원기님이 값 줄 예정). heavy는 확정",
+    "_status": "체류 최소~최대·heavy 확정(12/02 원기님 표, CAFE·WALK heavy 0, BBOBGI 20~40·DANG_GU 40~60·GONG_BANG 50~90). STAY_WEIGHT만 초안",
     "category": {
       "STUDY": [60, 180, 1, 3],
-      "CAFE": [40, 120, 1, 2],
+      "CAFE": [40, 120, 0, 2],
       "RESTAURANT": [40, 70, 1, 1],
       "REST": [20, 60, 3, 1],
       "ENTERTAINMENT": [120, 150, 5, 1],
-      "WALK": [20, 60, 1, 1],
+      "WALK": [20, 60, 0, 1],
       "SHOPPING": [30, 90, 3, 1],
       "PLAY": [30, 120, 3, 2]
     },
@@ -223,9 +226,9 @@
       "EXHIBITION": [40, 90, 4],
       "CINEMA": [120, 150, 4],
       "COMIC_CAFE": [60, 150, 4],
-      "DANG_GU": [60, 120, 4],
-      "BBOBGI": [30, 60, 2],
-      "GONG_BANG": [60, 150, 4],
+      "DANG_GU": [40, 60, 4],
+      "BBOBGI": [20, 40, 2],
+      "GONG_BANG": [50, 90, 4],
       "SHOPPING_STREET": [30, 90, 3]
     }
   },
@@ -248,13 +251,14 @@
     },
     "POST /ai/v1/places": {
       "response": "requestId, status(DONE/NO_RESULT), places[] 점수순 최대 PLACE_LIST_COUNT",
-      "place": "placeId(Long), placeName, categoryCode, moods[], roadAddressName?, kakaoPlaceId?, placeUrl?, latitude, longitude, priceMin, priceMax, distance(직선 m), rating?(ratingAvg)"
+      "place": "placeId(Long), placeName, categoryCode, moods[], roadAddressName?, kakaoPlaceId?, placeUrl?, latitude, longitude, priceMin, priceMax, distance(직선 m), rating?(ratingAvg), hoursUncertain, priceUncertain (bool, 01/02)"
     },
     "POST /ai/v1/recommendations": {
       "request_extra": "routeCount(1|3), mainPlaceId(routeCount=1 필수, 3이면 null)",
       "response": "requestId, status, routes[] (0~routeCount, routeOrder 오름차순)",
       "route": "routeOrder(1=최적), mainPlaceCount(1|2), title, reason, departAt, returnAt, bufferMinutes, priceMin, priceMax, segments[] (MOVE/STAY 교대, seq 오름차순)",
-      "STAY": "seq, segmentType, placeId, placeName, categoryCode, roadAddressName, kakaoPlaceId, placeUrl, latitude, longitude, arriveAt, leaveAt, price",
+      "STAY": "seq, segmentType, placeId, placeName, categoryCode, roadAddressName, kakaoPlaceId, placeUrl, latitude, longitude, arriveAt, leaveAt, price, hoursUncertain, priceUncertain",
+      "uncertain": "01/02: DB 장소 이름 끝 '(영업시간불분명)'·'(가격 불분명)' 표시를 서버가 장소를 읽을 때 떼어 hoursUncertain·priceUncertain(true/false)으로 돌려줌. placeName에는 표시 없음. 데이터·테이블은 그대로",
       "MOVE": "seq, segmentType, transportMode, fromLatitude, fromLongitude, toLatitude, toLongitude, durationSeconds, distance, fare, transfers, routeSummary(대중교통만), pathSource, path [[lat,lng],...], landingUrl(KAKAO만)",
       "storage_rules": "STAY 이름·주소·좌표는 우리 DB 값이라 BE가 routeSegments에 저장해 지난 약속 화면을 AI 재호출 없이 그림(장소 조회 API 없음, 11/13). KAKAO 구간의 path·landingUrl·시간·요금은 BE도 저장 금지, 전달만"
     },
@@ -269,7 +273,7 @@
       "matching": "courseId·buildingId 매칭은 BE. 강의실 '19-326,27'·'19_정보기술관 …'의 앞 번호로 buildingName을 BE CampusBuildings 번호표 이름으로 채움",
       "formats": "에브리타임식 격자(밝은/어두운 화면, 첫 열=월요일 가정, 12시간 라벨 처리), 학교 포털 '학생별강의시간표'(교시표 UOS_PERIODS, 이어진 칸 합침)",
       "engine": "EasyOCR(ko,en) CPU. 글자 위치 찾기(CRAFT)는 느려서(8초+) 안 쓰고 격자·블록·글자 줄은 이미지 처리로 찾은 뒤 인식만. 한 장 1.5~4초(PC 부하에 따라 최대 8초). 서버 시작 때 모델 미리 적재(env TIMETABLE_OCR_PRELOAD, 기본 true)",
-      "errors": "400 INVALID_INPUT(없음·빈 파일·이미지 아님), 401, 413 FILE_TOO_LARGE, 504 TIMEOUT(9초)",
+      "errors": "400 INVALID_INPUT(없음·빈 파일·이미지 아님), 401, 413 FILE_TOO_LARGE, 504 TIMEOUT(12초). BE AI 클라이언트는 연결 3초·읽기 15초(11/23), 터널 여유를 빼 AI는 12초",
       "privacy": "이미지·결과 저장·로그 안 함. 샘플은 레포 밖 C:\\dev\\data\\timetable-samples"
     },
     "GET /ai/v1/health": "인증 없음. kakaoClient(real|mock) 표시",
@@ -327,7 +331,7 @@
   },
 
   "open_questions": [
-    "카테고리·세부 유형별 최소/최대 체류, STAY_WEIGHT (원기님 값 대기)",
+    "STAY_WEIGHT 값 (체류 최소/최대는 12/02 확정)",
     "SCORE_WEIGHTS의 rating 2.0 확인",
     "분위기 태그 30곳 초안 검수",
     "PLACE_LIST_COUNT(10), CANDIDATE_COUNT(20) 확정",

@@ -16,14 +16,16 @@ from app.core.codes import ResultStatus, TransportMode
 from app.core.constants import (
     BUFFER_MINUTES,
     CATEGORY_LABELS,
+    IDLE_FORCE_SECOND_MINUTES,
     MAX_HEAVY_SUM,
     MOOD_LABELS,
     SECOND_PLACE_MARGIN,
     SECOND_PLACE_PROB,
     SECOND_PLACE_RADIUS_M,
+    SCORE_WEIGHTS,
 )
 from app.schemas.recommendations import MoveSegment, RecommendationsRequest, Route, StaySegment
-from app.services.recommend_places import ScoredPlace, available_minutes
+from app.services.recommend_places import ScoredPlace, available_minutes, closeness
 from app.services.travel import KakaoBudgetExceeded, Leg, Point, TravelService, walk_minutes_for
 from app.services.types import Place, PlaceCatalog, haversine_m
 
@@ -162,6 +164,8 @@ def to_route(req: RecommendationsRequest, plan: RoutePlan, route_order: int) -> 
                 arrive_at=arrive,
                 leave_at=t,
                 price=place.price_min,
+                hours_uncertain=place.hours_uncertain,
+                price_uncertain=place.price_uncertain,
             )
         )
         seq += 1
@@ -225,27 +229,55 @@ def second_place_candidates(
     candidates: list[ScoredPlace],
     used_ids: set[int],
 ) -> list[Place]:
-    """P1 반경 400m 안, heavy 합 ≤ MAX_HEAVY_SUM, P1과 다른 세부 유형, 시간 식을 통과하는 P2 후보 (점수순)."""
-    out = []
+    """P1 반경 400m 안, heavy 합 ≤ MAX_HEAVY_SUM, P1과 다른 세부 유형, 시간 식을 통과하는 P2 후보.
+
+    순서(12/02): 점수의 가까움 항을 출발지 기준에서 P1 기준(400m)으로 바꿔 다시 매긴 점수순.
+    P2는 P1에서 걸어가므로 P1에 가까울수록 앞에 온다.
+    """
+    w = SCORE_WEIGHTS["distance"]
+    out: list[tuple[float, float, int, Place]] = []
     heavy1 = p1.stay_rule.heavy
     walk400 = walk_minutes_for(SECOND_PLACE_RADIUS_M)
     for sp in candidates:
         p2 = sp.place
         if p2.place_id == p1.place_id or p2.place_id in used_ids:
             continue
-        if haversine_m(p1.latitude, p1.longitude, p2.latitude, p2.longitude) > SECOND_PLACE_RADIUS_M:
+        d12 = haversine_m(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
+        if d12 > SECOND_PLACE_RADIUS_M:
             continue
         if heavy1 + p2.stay_rule.heavy > MAX_HEAVY_SUM:
             continue
-        # 한 루트에 같은 세부 유형 2곳은 넣지 않는다 (예: 노래방 + 노래방, 11/14 결정)
-        if p1.sub_type is not None and p1.sub_type == p2.sub_type:
+        if not distinct_kind(p1, p2):
             continue
         if remaining < SECOND_PLACE_MARGIN * (walk400 + p2.stay_rule.min_minutes):
             continue
         if p1.price_min + p2.price_min > req.max_price:
             continue
-        out.append(p2)
-    return out
+        score = sp.score - w * closeness(sp.distance_m, req.max_distance) + w * closeness(d12, SECOND_PLACE_RADIUS_M)
+        out.append((-score, d12, p2.place_id, p2))
+    out.sort(key=lambda t: t[:3])
+    return [t[3] for t in out]
+
+
+def distinct_kind(p1: Place, p2: Place) -> bool:
+    """한 루트에 같은 종류 2곳은 넣지 않는다.
+    같은 세부 유형 금지(11/14, 예: 노래방+노래방), 같은 카테고리 금지(12/02, 예: 카페+카페).
+    단 같은 카테고리라도 둘 다 세부 유형이 있고 서로 다르면 허용 (예: PC방+노래방)."""
+    if p1.category != p2.category:
+        return True
+    return p1.sub_type is not None and p2.sub_type is not None and p1.sub_type != p2.sub_type
+
+
+def idle_minutes(req: RecommendationsRequest, plan: RoutePlan) -> float:
+    """체류를 최대까지 채우고도 남는 시간 (복귀 여유로 돌아가는 몫)."""
+    return available_minutes(req) - sum(leg.minutes for leg in plan.legs) - sum(plan.stays)
+
+
+def wants_second(req: RecommendationsRequest, plan: RoutePlan, rng: random.Random) -> bool:
+    """12/02 규칙: 기본은 1곳에 오래. 2곳은 50% 확률, 단 빈 시간이 크면 확률 없이 시도."""
+    if idle_minutes(req, plan) >= IDLE_FORCE_SECOND_MINUTES:
+        return True
+    return rng.random() < SECOND_PLACE_PROB
 
 
 async def plan_single(req: RecommendationsRequest, p1: Place, travel: TravelService) -> tuple[RoutePlan | None, float]:
@@ -267,12 +299,30 @@ async def plan_single(req: RecommendationsRequest, p1: Place, travel: TravelServ
     return finalize_plan(req, [p1], legs), remaining
 
 
-async def plan_double(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> RoutePlan | None:
-    """P2를 고른 뒤 실제 이동시간으로 다시 확인. 출발지에 가까운 곳을 먼저 간다."""
+def double_order(req: RecommendationsRequest, p1: Place, p2: Place) -> tuple[Place, Place]:
+    """2곳 루트 방문 순서: 출발지에 가까운 곳 먼저."""
     s = req.start
     d1 = haversine_m(s.latitude, s.longitude, p1.latitude, p1.longitude)
     d2 = haversine_m(s.latitude, s.longitude, p2.latitude, p2.longitude)
-    a, b = (p1, p2) if d1 <= d2 else (p2, p1)
+    return (p1, p2) if d1 <= d2 else (p2, p1)
+
+
+def double_fits_budget(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> bool:
+    """2곳 루트에 새로 필요한 카카오 호출이 요청당 남은 횟수 안인지. 넘으면 시도하지 않는다 (01/02).
+
+    메인이 모두 멀어 메인 루트만으로 호출을 다 쓴 경우, 2곳 루트는 만들지 않고 1곳 루트(남는 시간은 복귀 여유)로 둔다.
+    """
+    a, b = double_order(req, p1, p2)
+    legs = [((req.start.latitude, req.start.longitude), (a.latitude, a.longitude))]
+    if req.end is not None:
+        legs.append(((b.latitude, b.longitude), (req.end.latitude, req.end.longitude)))
+    return sum(travel.needs_call(o, d) for o, d in legs) <= travel.calls_left
+
+
+async def plan_double(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> RoutePlan | None:
+    """P2를 고른 뒤 실제 이동시간으로 다시 확인. 출발지에 가까운 곳을 먼저 간다."""
+    s = req.start
+    a, b = double_order(req, p1, p2)
     start: Point = (s.latitude, s.longitude)
     pa: Point = (a.latitude, a.longitude)
     pb: Point = (b.latitude, b.longitude)
@@ -362,27 +412,21 @@ async def build_routes(
         plans = await _pick_mains_three(req, candidates, travel, errors)
     used = {p.place_id for plan, _, _ in plans for p in plan.places}
 
-    # ② 메인 2곳
-    if req.route_count == 1 and plans:
-        plan, remaining, p1 = plans[0]
+    # ② 메인 2곳 (12/02: routeCount 1·3 공통, 루트마다 따로 판단. 카테고리 개수 조건 없음)
+    # P2 후보가 없으면 난수를 쓰지 않아 다른 루트의 판단이 흔들리지 않는다
+    for idx, (plan, remaining, p1) in enumerate(plans):
+        options = second_place_candidates(req, p1, remaining, candidates, used)
+        if not options or not wants_second(req, plan, rng):
+            continue
         # 첫 P2가 실제 시간·영업시간에서 걸리면 다음 후보까지 최대 3곳 시도 (P1↔P2는 도보 추정이라 추가 호출 거의 없음)
-        for p2 in second_place_candidates(req, p1, remaining, candidates, used)[:3]:
-            double = await _try_double(req, p1, p2, travel)
-            if double is not None:
-                plans[0] = (double, remaining, p1)
-                break
-    elif req.route_count == 3 and len(req.categories) >= 3 and plans:
-        eligible = []
-        for idx, (plan, remaining, p1) in enumerate(plans):
-            options = second_place_candidates(req, p1, remaining, candidates, used)
-            if options:
-                eligible.append((idx, options[0]))
-        if eligible and rng.random() < SECOND_PLACE_PROB:
-            idx, p2 = rng.choice(eligible)
-            plan, remaining, p1 = plans[idx]
+        for p2 in options[:3]:
+            if not double_fits_budget(req, p1, p2, travel):
+                continue  # 카카오 호출이 모자라면 시도하지 않는다 (호출 상한은 올리지 않음)
             double = await _try_double(req, p1, p2, travel)
             if double is not None:
                 plans[idx] = (double, remaining, p1)
+                used.add(p2.place_id)
+                break
 
     # 루트를 하나도 못 만들었고 원인이 카카오 오류라면 502 (호출 상한 초과만 있었으면 NO_RESULT)
     real_errors = [e for e in errors if not isinstance(e, KakaoBudgetExceeded)]

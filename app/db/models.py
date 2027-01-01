@@ -83,6 +83,9 @@ class RecommendationShownRow(Base):
     place_id: Mapped[int] = mapped_column(BigInteger)
     route_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_main: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 같은 requestId로 다시 추천(리롤)할 때마다 1, 2, 3... routeOrder가 회차마다 반복되므로 루트를 가르려면 필요하다.
+    # 01/02 추가 전의 행은 NULL (한 회차로 본다).
+    batch_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class FeedbackEventRow(Base):
