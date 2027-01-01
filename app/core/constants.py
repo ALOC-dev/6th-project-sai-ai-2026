@@ -15,7 +15,7 @@ SECOND_PLACE_RADIUS_M = 400  # 확정
 SECOND_PLACE_MARGIN = 1.3  # 확정
 SECOND_PLACE_PROB = 0.5  # 12/02: routeCount 1·3 모두, 루트마다 50%로 2곳
 IDLE_FORCE_SECOND_MINUTES = 40  # 12/02: 최대 체류까지 채워도 이만큼 비면 확률 없이 2곳 시도
-MAX_HEAVY_SUM = 4  # 11/14 확정: 공강이 짧아 heavy 4(ENTERTAINMENT 세부 유형)는 어떤 장소와도 묶지 않음
+MAX_HEAVY_SUM = 4  # 11/16 확정. 12/02 CAFE·WALK heavy 0이라 heavy 4(ENTERTAINMENT 세부 유형)는 카페·산책과만 묶임
 REROLL_LIMIT = 3  # 백엔드가 적용, AI는 참고만
 
 # 하드 필터의 "직선 이동시간" 추정용 (800m 초과 구간). 잠정값, 카카오 실측으로 보정 예정.
