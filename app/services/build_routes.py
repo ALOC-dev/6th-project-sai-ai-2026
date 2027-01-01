@@ -299,12 +299,30 @@ async def plan_single(req: RecommendationsRequest, p1: Place, travel: TravelServ
     return finalize_plan(req, [p1], legs), remaining
 
 
-async def plan_double(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> RoutePlan | None:
-    """P2를 고른 뒤 실제 이동시간으로 다시 확인. 출발지에 가까운 곳을 먼저 간다."""
+def double_order(req: RecommendationsRequest, p1: Place, p2: Place) -> tuple[Place, Place]:
+    """2곳 루트 방문 순서: 출발지에 가까운 곳 먼저."""
     s = req.start
     d1 = haversine_m(s.latitude, s.longitude, p1.latitude, p1.longitude)
     d2 = haversine_m(s.latitude, s.longitude, p2.latitude, p2.longitude)
-    a, b = (p1, p2) if d1 <= d2 else (p2, p1)
+    return (p1, p2) if d1 <= d2 else (p2, p1)
+
+
+def double_fits_budget(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> bool:
+    """2곳 루트에 새로 필요한 카카오 호출이 요청당 남은 횟수 안인지. 넘으면 시도하지 않는다 (01/02).
+
+    메인이 모두 멀어 메인 루트만으로 호출을 다 쓴 경우, 2곳 루트는 만들지 않고 1곳 루트(남는 시간은 복귀 여유)로 둔다.
+    """
+    a, b = double_order(req, p1, p2)
+    legs = [((req.start.latitude, req.start.longitude), (a.latitude, a.longitude))]
+    if req.end is not None:
+        legs.append(((b.latitude, b.longitude), (req.end.latitude, req.end.longitude)))
+    return sum(travel.needs_call(o, d) for o, d in legs) <= travel.calls_left
+
+
+async def plan_double(req: RecommendationsRequest, p1: Place, p2: Place, travel: TravelService) -> RoutePlan | None:
+    """P2를 고른 뒤 실제 이동시간으로 다시 확인. 출발지에 가까운 곳을 먼저 간다."""
+    s = req.start
+    a, b = double_order(req, p1, p2)
     start: Point = (s.latitude, s.longitude)
     pa: Point = (a.latitude, a.longitude)
     pb: Point = (b.latitude, b.longitude)
@@ -402,6 +420,8 @@ async def build_routes(
             continue
         # 첫 P2가 실제 시간·영업시간에서 걸리면 다음 후보까지 최대 3곳 시도 (P1↔P2는 도보 추정이라 추가 호출 거의 없음)
         for p2 in options[:3]:
+            if not double_fits_budget(req, p1, p2, travel):
+                continue  # 카카오 호출이 모자라면 시도하지 않는다 (호출 상한은 올리지 않음)
             double = await _try_double(req, p1, p2, travel)
             if double is not None:
                 plans[idx] = (double, remaining, p1)

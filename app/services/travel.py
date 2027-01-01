@@ -92,6 +92,14 @@ class TravelService:
         self._cache: dict[tuple[Point, Point], asyncio.Task[Leg]] = {}
         self.kakao_calls = 0
 
+    def needs_call(self, origin: Point, dest: Point) -> bool:
+        """이 구간을 계산하려면 카카오를 새로 불러야 하는지 (도보 거리도, 이미 부른 구간도 아니면)."""
+        return haversine_m(*origin, *dest) > WALK_THRESHOLD_M and (origin, dest) not in self._cache
+
+    @property
+    def calls_left(self) -> int:
+        return max(0, MAX_KAKAO_CALLS_PER_REQUEST - self.kakao_calls)
+
     async def leg(self, origin: Point, dest: Point, *, force_walk: bool = False) -> Leg:
         if force_walk or haversine_m(*origin, *dest) <= WALK_THRESHOLD_M:
             return estimate_walk(origin, dest)

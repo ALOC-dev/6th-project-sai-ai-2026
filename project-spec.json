@@ -72,7 +72,7 @@
       "place_moods": "placeId, moodCode",
       "place_hours": "placeId, dayOfWeek, openTime, closeTime, breakStart?, breakEnd? (11/20 추가: 브레이크타임 중엔 영업 안 함으로 판단. 팀 ERD와 무관한 sai_ai 내부 테이블. 기존 DB는 서버 시작 시 두 칸을 NULL로 추가)",
       "user_place_pref": "userId+placeId(PK), score, lastRecommendedAt, updatedAt (행동 있었던 장소만)",
-      "recommendation_shown": "requestId, placeId, routeOrder, isMain (미선택 감점·리롤용)",
+      "recommendation_shown": "requestId, placeId, routeOrder, isMain, batchNo? (미선택 감점·리롤용. batchNo = 같은 requestId 안 추천 회차 1,2,3…, 01/02 추가. 기존 DB는 서버 시작 시 NULL 칸으로 추가, NULL 행은 한 회차로 봄)",
       "feedback_events": "id, userId, requestId, type, placeId, value, occurredAt (원본 로그)"
     },
     "import_rules": [
@@ -145,6 +145,7 @@
         "heavy_rule": "두 장소 heavy 합 ≤ MAX_HEAVY_SUM(4). CAFE·WALK heavy 0(12/02)이라 ENTERTAINMENT 세부 유형(heavy 4)은 카페·산책과만 묶임",
         "same_kind_ban": "한 루트에 같은 subType 2곳 금지(11/14), 같은 카테고리 2곳 금지(12/02, 카페+카페). 단 같은 카테고리라도 둘 다 subType이 있고 다르면 허용(PC방+노래방)",
         "recheck": "P2 고른 뒤 실제 이동시간으로 재확인, 안 맞으면 1곳으로",
+        "kakao_budget": "01/02: 2곳 루트에 새로 필요한 카카오 호출이 요청당 남은 횟수(MAX_KAKAO_CALLS_PER_REQUEST)를 넘으면 그 P2는 시도하지 않음. 메인이 모두 먼 채팅방은 1곳 루트로 두고 남는 시간은 복귀 여유. 상한은 올리지 않음",
         "order": "출발지에 가까운 곳 먼저",
         "seed": "난수 시드 = requestId (재현용)"
       },
@@ -164,7 +165,7 @@
         "RATING": "(r−3)×2 = −4~+4. 장소 ratingAvg·ratingCount 갱신. 재평가는 교체(합산 아님)",
         "SELECT_tab": "+1 (루트가 2곳이어도 직접 고른 장소에 반영)",
         "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만",
-        "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함",
+        "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함. 01/02: 대상은 고른 장소가 나온 회차(batchNo)의 다른 루트 장소만. 고른 루트(같은 회차·routeOrder)의 장소는 placeIds에 없어도 제외(탭은 메인만, 채팅방은 전부 보내므로 P2 감점 방지). 리롤 전 회차 장소는 REROLL −0.5만 받고 다시 감점 안 함. 고른 장소가 기록에 없으면 마지막 회차 기준",
         "REROLL": "보여준 장소 −0.5"
       },
       "dedupe": "같은 (사용자, 요청, 종류, 장소) 피드백은 한 번만 반영 (BE 재시도 대비)",

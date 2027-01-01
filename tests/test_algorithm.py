@@ -392,3 +392,40 @@ def test_kakao_same_leg_called_once_per_request():
             kakao = MockKakaoClient()
             run(req(requestId=rid, **common, **kw), catalog, kakao)
             assert all(n == 1 for n in Counter(kakao.calls).values())
+
+
+def test_far_mains_skip_second_place_without_extra_calls(monkeypatch):
+    """메인 3곳이 모두 멀어 카카오 호출(6회)을 다 쓰면 2곳 루트는 시도하지 않고 1곳 루트로 둔다 (01/02)."""
+    import app.services.build_routes as br
+    from app.core.constants import MAX_KAKAO_CALLS_PER_REQUEST
+
+    tried = []
+    real_plan_double = br.plan_double
+
+    async def spy(*args, **kw):
+        tried.append(args[1:3])
+        return await real_plan_double(*args, **kw)
+
+    monkeypatch.setattr(br, "plan_double", spy)
+    catalog = PlaceCatalog([
+        make_place(1, Category.CAFE, 1500, 90),
+        make_place(2, Category.WALK, 1600, 100, price_min=0, price_max=0),  # 1 옆 (P2 후보)
+        make_place(3, Category.RESTAURANT, 1500, 0),
+        make_place(4, Category.CAFE, 1550, 10),  # 3 옆
+        make_place(5, Category.WALK, 1500, 180, price_min=0, price_max=0),
+        make_place(6, Category.CAFE, 1650, 185),  # 5 옆
+    ])
+    common = dict(categories=["CAFE", "RESTAURANT", "WALK"], maxDistance=3000, freeTimeEndAt="2026-11-16T17:00:00")
+    for rid in range(1, 11):
+        kakao = MockKakaoClient()
+        result, _ = run(req(requestId=rid, **common), catalog, kakao)
+        assert result.status == ResultStatus.DONE
+        assert [r.main_place_count for r in result.routes] == [1, 1, 1]
+        assert len(kakao.calls) == MAX_KAKAO_CALLS_PER_REQUEST
+        for r in result.routes:
+            assert r.buffer_minutes >= 15  # 남는 시간은 복귀 여유로
+    assert tried == []  # 호출이 모자란 2곳 시도는 아예 하지 않는다
+
+    # routeCount=1은 호출이 남아 있으므로 그대로 2곳을 만든다
+    result, _ = run(req(requestId=1, routeCount=1, mainPlaceId=1, **common), catalog)
+    assert result.routes[0].main_place_count == 2
