@@ -25,6 +25,7 @@ def make_session_factory(engine: Engine) -> sessionmaker:
 ADDED_COLUMNS = [
     ("place_hours", "break_start", "TIME"),
     ("place_hours", "break_end", "TIME"),
+    ("recommendation_shown", "batch_no", "INTEGER"),
 ]
 
 

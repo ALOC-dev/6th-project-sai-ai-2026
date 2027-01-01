@@ -75,11 +75,18 @@ def load_personal_prefs(session: Session, user_ids: list[int]) -> PersonalPrefs:
 
 
 def record_shown(session: Session, request_id: int, shown: Iterable[tuple[int, int | None, bool]]) -> None:
-    """보여준 장소 기록 (placeId, routeOrder, isMain). 미선택 감점·리롤 계산용."""
+    """보여준 장소 기록 (placeId, routeOrder, isMain). 미선택 감점·리롤 계산용.
+
+    같은 requestId로 여러 번 추천하면(리롤) 회차 번호(batch_no)를 1씩 올려 루트를 회차별로 가른다.
+    """
+    last = session.scalar(
+        select(func.max(RecommendationShownRow.batch_no)).where(RecommendationShownRow.request_id == request_id)
+    )
+    batch_no = (last or 0) + 1
     for place_id, route_order, is_main in shown:
         session.add(
             RecommendationShownRow(
-                request_id=request_id, place_id=place_id, route_order=route_order, is_main=is_main
+                request_id=request_id, place_id=place_id, route_order=route_order, is_main=is_main, batch_no=batch_no
             )
         )
 
@@ -115,14 +122,29 @@ def add_pref_score(session: Session, user_id: int, place_id: int, delta: float, 
     row.updated_at = now
 
 
-def shown_place_ids(session: Session, request_id: int) -> list[int]:
-    """그 요청에서 보여준 장소 (중복 제거, 처음 나온 순서)."""
-    rows = session.scalars(
-        select(RecommendationShownRow.place_id)
+def not_selected_place_ids(session: Session, request_id: int, chosen: Iterable[int]) -> list[int]:
+    """SELECT 때 미선택 감점을 줄 장소: 고른 루트가 나온 회차의 다른 루트 장소.
+
+    - 고른 장소가 든 루트(같은 회차, 같은 routeOrder)의 장소는 모두 뺀다.
+      탭은 메인 1곳만, 채팅방은 루트 장소 전부를 보내므로 어느 쪽이든 같은 루트의 P2가 감점되지 않는다.
+    - 리롤 전 회차에서 보여준 장소는 이미 REROLL −0.5를 받았으므로 다시 감점하지 않는다.
+    - 고른 장소가 기록에 없으면(목록에서 바로 고른 경우 등) 마지막 회차를 기준으로 한다.
+    """
+    rows = session.execute(
+        select(RecommendationShownRow.place_id, RecommendationShownRow.route_order, RecommendationShownRow.batch_no)
         .where(RecommendationShownRow.request_id == request_id)
         .order_by(RecommendationShownRow.id)
     ).all()
-    return list(dict.fromkeys(rows))
+    if not rows:
+        return []
+    chosen = set(chosen)
+    batches = [r.batch_no or 0 for r in rows]  # 01/02 전 행(NULL)은 한 회차(0)로 본다
+    hit = [b for r, b in zip(rows, batches) if r.place_id in chosen]
+    batch = max(hit) if hit else max(batches)
+    in_batch = [r for r, b in zip(rows, batches) if b == batch]
+    chosen_routes = {r.route_order for r in in_batch if r.place_id in chosen}
+    keep = {r.place_id for r in in_batch if r.route_order in chosen_routes} | chosen
+    return list(dict.fromkeys(r.place_id for r in in_batch if r.place_id not in keep))
 
 
 def has_event(session: Session, *, user_id: int, request_id: int, type_: str, place_id: int | None = None) -> bool:

@@ -3,7 +3,7 @@
 | 행동 | 개인 점수 (장소당) |
 | SELECT 장소 1곳 | +1 (userIds 전원) |
 | SELECT 장소 2곳 이상 루트 | 0 (기록만) |
-| SELECT 때 같은 요청에서 보여줬지만 고르지 않은 장소 | -0.5 (요청·사용자당 1번) |
+| SELECT 때 같은 회차에 보여줬지만 고른 루트에 없는 장소 | -0.5 (요청·사용자당 1번, 고른 루트의 다른 장소는 제외) |
 | REROLL | 보여준 장소 -0.5 |
 | RATING r | (r-3)×2 = -4~+4 (가장 큰 비중), 같은 장소를 다시 평가하면 예전 별점을 바꾼다 |
 
@@ -78,10 +78,8 @@ def apply_feedback(session: Session, req: FeedbackRequest, catalog: PlaceCatalog
 
 
 def _apply_not_selected(session: Session, req: FeedbackRequest, catalog: PlaceCatalog, now: datetime) -> None:
-    """같은 요청에서 보여줬는데 고르지 않은 장소 −0.5. 루트 추천(recommendation_shown)이 있던 요청만 해당."""
-    shown = repository.shown_place_ids(session, req.request_id)
-    chosen = set(req.place_ids)
-    others = [pid for pid in shown if pid not in chosen]
+    """같은 회차에 보여줬는데 고른 루트에 없는 장소 −0.5. 루트 추천(recommendation_shown)이 있던 요청만 해당."""
+    others = repository.not_selected_place_ids(session, req.request_id, req.place_ids)
     if not others:
         return
     for user_id in req.user_ids:
