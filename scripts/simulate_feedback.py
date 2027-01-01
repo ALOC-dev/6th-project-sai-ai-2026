@@ -30,7 +30,6 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.clients.kakao import MockKakaoClient
-from app.core.codes import Category, Mood
 from app.core.config import Settings
 from app.db import repository
 from app.main import create_app

@@ -191,8 +191,6 @@ def test_category_is_a_filter():
 
 def test_failed_main_is_replaced_within_same_category():
     """1등 카페가 영업시간 때문에 실패하면, 다른 카테고리가 아니라 다음 카페로 교체한다."""
-    from app.services.build_routes import _pick_mains_three
-
     closes_soon = {d: (time(8), time(12, 45)) for d in range(7)}  # 도착은 되지만 최소 체류 전에 닫음 → 필터에서 걸림
     catalog = PlaceCatalog([
         make_place(1, Category.CAFE, 120, hours=closes_soon),
