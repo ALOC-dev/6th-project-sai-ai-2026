@@ -164,7 +164,7 @@
       "personal_score_per_place": {
         "RATING": "(r−3)×2 = −4~+4. 장소 ratingAvg·ratingCount 갱신. 재평가는 교체(합산 아님)",
         "SELECT_tab": "+1 (루트가 2곳이어도 직접 고른 장소에 반영)",
-        "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만",
+        "SELECT_chat": "+1, 참여자 전원에게. 장소 2곳 이상 루트는 기록만(점수 0). 01/02: 기록만 하는 2곳 이상 SELECT도 행동 수 n에 1회로 셈(사용자가 실제로 고른 행동이므로)",
         "NOT_SELECTED": "−0.5. SELECT 올 때 recommendation_shown으로 계산, 사용자·요청당 1번, n에 미포함. 01/02: 대상은 고른 장소가 나온 회차(batchNo)의 다른 루트 장소만. 고른 루트(같은 회차·routeOrder)의 장소는 placeIds에 없어도 제외(탭은 메인만, 채팅방은 전부 보내므로 P2 감점 방지). 리롤 전 회차 장소는 REROLL −0.5만 받고 다시 감점 안 함. 고른 장소가 기록에 없으면 마지막 회차 기준",
         "REROLL": "보여준 장소 −0.5"
       },
