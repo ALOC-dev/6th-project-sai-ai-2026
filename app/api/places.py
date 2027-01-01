@@ -38,6 +38,8 @@ def places(req: PlacesRequest, request: Request, session: Session = Depends(get_
             price_max=sp.place.price_max,
             distance=int(round(sp.distance_m)),
             rating=sp.place.rating_avg,
+            hours_uncertain=sp.place.hours_uncertain,
+            price_uncertain=sp.place.price_uncertain,
         )
         for sp in top
     ]

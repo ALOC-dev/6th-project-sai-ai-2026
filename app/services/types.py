@@ -1,5 +1,6 @@
 """알고리즘이 쓰는 메모리 속 장소 모델. DB와 분리해서 순수 함수 테스트가 쉽도록 한다."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 
@@ -9,6 +10,18 @@ from app.core.codes import Category, Mood, SubType
 from app.core.constants import CATEGORY_RULES, SUBTYPE_RULES, StayRule
 
 EARTH_RADIUS_M = 6_371_000.0
+
+# 장소 정리 때 확인 못 한 정보를 이름 끝에 붙여 둔 표시. 예: "성남순대(영업시간불분명)(가격 불분명)"
+_HOURS_UNCERTAIN = re.compile(r"\(\s*영업\s*시간\s*불분명\s*\)")
+_PRICE_UNCERTAIN = re.compile(r"\(\s*가격\s*불분명\s*\)")
+
+
+def split_uncertain_name(name: str) -> tuple[str, bool, bool]:
+    """이름에서 불분명 표시를 떼고 (이름, 영업시간 불분명, 가격 불분명)으로 돌려준다."""
+    hours_uncertain = bool(_HOURS_UNCERTAIN.search(name))
+    price_uncertain = bool(_PRICE_UNCERTAIN.search(name))
+    clean = _PRICE_UNCERTAIN.sub("", _HOURS_UNCERTAIN.sub("", name)).strip()
+    return (clean or name), hours_uncertain, price_uncertain
 
 
 @dataclass
@@ -29,6 +42,9 @@ class Place:
     place_url: str | None = None
     rating_avg: float | None = None
     rating_count: int = 0
+    # 영업시간·가격이 추정값인지 (이름 끝 표시에서 읽음, split_uncertain_name)
+    hours_uncertain: bool = False
+    price_uncertain: bool = False
     # 요일(0=월) → (열림, 닫힘). 비어 있으면 항상 열림(산책로 등).
     hours: dict[int, tuple[time, time]] = field(default_factory=dict)
     # 요일 → (브레이크 시작, 끝). 그날 영업시간 안의 쉬는 시간. 없으면 안 쉼.

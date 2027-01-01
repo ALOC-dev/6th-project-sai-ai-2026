@@ -56,10 +56,10 @@ def catalog_factory():
 
 
 def _seed_rows(session):
-    def row(pid, cat, dist, bearing=90, sub=None, moods=("CALM",), pmin=5000, pmax=8000, hours=(time(8), time(22)), cap=10):
+    def row(pid, cat, dist, bearing=90, sub=None, moods=("CALM",), pmin=5000, pmax=8000, hours=(time(8), time(22)), cap=10, name=None):
         lat, lng = at(dist, bearing)
         r = PlaceRow(
-            place_id=pid, name=f"장소{pid}", category_code=cat.value, sub_type=sub.value if sub else None,
+            place_id=pid, name=name or f"장소{pid}", category_code=cat.value, sub_type=sub.value if sub else None,
             latitude=lat, longitude=lng, price_min=pmin, price_max=pmax, capacity=cap, rating_avg=4.0, rating_count=1,
         )
         r.moods = [PlaceMoodRow(mood_code=m) for m in moods]
@@ -68,7 +68,7 @@ def _seed_rows(session):
         return r
 
     session.add_all([
-        row(1, Category.CAFE, 200),
+        row(1, Category.CAFE, 200, name="장소1(영업시간불분명)(가격 불분명)"),  # 불분명 표시
         row(2, Category.CAFE, 300, 180, moods=("HIP",)),
         row(3, Category.RESTAURANT, 250, 0),
         row(4, Category.PLAY, 350, 270, sub=SubType.NORAE_BANG),

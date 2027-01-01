@@ -148,3 +148,18 @@ def test_microseconds_are_dropped(client: TestClient):
     body = base_request(routeCount=3, freeTimeStartAt="2026-11-16T12:00:00.123456")
     r = client.post("/ai/v1/recommendations", json=body)
     assert r.json()["routes"][0]["departAt"] == "2026-11-16T12:00:00"
+
+
+def test_uncertain_suffix_becomes_flags(client: TestClient):
+    """이름 끝 "(영업시간불분명)"·"(가격 불분명)"은 떼고 hoursUncertain·priceUncertain으로 돌려준다."""
+    places = client.post("/ai/v1/places", json=base_request()).json()["places"]
+    by_id = {p["placeId"]: p for p in places}
+    assert by_id[1]["placeName"] == "장소1"
+    assert by_id[1]["hoursUncertain"] is True and by_id[1]["priceUncertain"] is True
+    others = [p for pid, p in by_id.items() if pid != 1]
+    assert others and all(p["hoursUncertain"] is False and p["priceUncertain"] is False for p in others)
+
+    r = client.post("/ai/v1/recommendations", json=base_request(routeCount=1, mainPlaceId=1)).json()
+    stays = [s for route in r["routes"] for s in route["segments"] if s["segmentType"] == "STAY" and s["placeId"] == 1]
+    assert stays
+    assert all(s["placeName"] == "장소1" and s["hoursUncertain"] and s["priceUncertain"] for s in stays)

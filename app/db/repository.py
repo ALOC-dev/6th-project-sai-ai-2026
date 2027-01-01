@@ -13,16 +13,19 @@ from app.db.models import (
     RecommendationShownRow,
     UserPlacePrefRow,
 )
-from app.services.types import PersonalPrefs, Place
+from app.services.types import PersonalPrefs, Place, split_uncertain_name
 
 # 서버가 SELECT를 받을 때 스스로 기록하는 내부 이벤트 종류 (API 입력값이 아님)
 NOT_SELECTED = "NOT_SELECTED"
 
 
 def row_to_place(row: PlaceRow) -> Place:
+    name, hours_uncertain, price_uncertain = split_uncertain_name(row.name)
     return Place(
         place_id=row.place_id,
-        name=row.name,
+        name=name,
+        hours_uncertain=hours_uncertain,
+        price_uncertain=price_uncertain,
         category=Category(row.category_code),
         sub_type=SubType(row.sub_type) if row.sub_type else None,
         latitude=row.latitude,

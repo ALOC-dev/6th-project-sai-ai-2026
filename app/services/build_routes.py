@@ -164,6 +164,8 @@ def to_route(req: RecommendationsRequest, plan: RoutePlan, route_order: int) -> 
                 arrive_at=arrive,
                 leave_at=t,
                 price=place.price_min,
+                hours_uncertain=place.hours_uncertain,
+                price_uncertain=place.price_uncertain,
             )
         )
         seq += 1

@@ -364,3 +364,13 @@ def test_second_place_ranked_by_distance_from_main():
     assert [sp.place.place_id for sp in candidates if sp.place.place_id != 1] == [2, 3]  # 출발지 기준이면 2가 앞
     options = second_place_candidates(r, p1, 200, candidates, set())
     assert [p.place_id for p in options] == [3, 2]
+
+
+def test_split_uncertain_name():
+    from app.services.types import split_uncertain_name
+
+    assert split_uncertain_name("성남순대(영업시간불분명)") == ("성남순대", True, False)
+    assert split_uncertain_name("엑스코어PC방(영업시간불분명)(가격 불분명)") == ("엑스코어PC방", True, True)
+    assert split_uncertain_name("카페(가격불분명)") == ("카페", False, True)
+    assert split_uncertain_name("망우로30") == ("망우로30", False, False)
+    assert split_uncertain_name("(영업시간불분명)") == ("(영업시간불분명)", True, False)  # 이름이 비면 원래 이름

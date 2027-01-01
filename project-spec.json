@@ -1,7 +1,7 @@
 {
   "_meta": {
     "title": "사이(SAI) AI 서버 핵심 스펙",
-    "version": "2026-12-02",
+    "version": "2027-01-02",
     "source": "PC 레포 가이드 md(11/16 07:31판) + 11/15 회의 + 11/16 결정",
     "precedence": "이 파일 > Notion. Notion과 다르면 이 파일이 최신이고 Notion을 맞춘다",
     "status_tags": "확정 / 잠정 / 미구현(명세만 정해지고 코드 반영 전)"
@@ -250,13 +250,14 @@
     },
     "POST /ai/v1/places": {
       "response": "requestId, status(DONE/NO_RESULT), places[] 점수순 최대 PLACE_LIST_COUNT",
-      "place": "placeId(Long), placeName, categoryCode, moods[], roadAddressName?, kakaoPlaceId?, placeUrl?, latitude, longitude, priceMin, priceMax, distance(직선 m), rating?(ratingAvg)"
+      "place": "placeId(Long), placeName, categoryCode, moods[], roadAddressName?, kakaoPlaceId?, placeUrl?, latitude, longitude, priceMin, priceMax, distance(직선 m), rating?(ratingAvg), hoursUncertain, priceUncertain (bool, 01/02)"
     },
     "POST /ai/v1/recommendations": {
       "request_extra": "routeCount(1|3), mainPlaceId(routeCount=1 필수, 3이면 null)",
       "response": "requestId, status, routes[] (0~routeCount, routeOrder 오름차순)",
       "route": "routeOrder(1=최적), mainPlaceCount(1|2), title, reason, departAt, returnAt, bufferMinutes, priceMin, priceMax, segments[] (MOVE/STAY 교대, seq 오름차순)",
-      "STAY": "seq, segmentType, placeId, placeName, categoryCode, roadAddressName, kakaoPlaceId, placeUrl, latitude, longitude, arriveAt, leaveAt, price",
+      "STAY": "seq, segmentType, placeId, placeName, categoryCode, roadAddressName, kakaoPlaceId, placeUrl, latitude, longitude, arriveAt, leaveAt, price, hoursUncertain, priceUncertain",
+      "uncertain": "01/02: DB 장소 이름 끝 '(영업시간불분명)'·'(가격 불분명)' 표시를 서버가 장소를 읽을 때 떼어 hoursUncertain·priceUncertain(true/false)으로 돌려줌. placeName에는 표시 없음. 데이터·테이블은 그대로",
       "MOVE": "seq, segmentType, transportMode, fromLatitude, fromLongitude, toLatitude, toLongitude, durationSeconds, distance, fare, transfers, routeSummary(대중교통만), pathSource, path [[lat,lng],...], landingUrl(KAKAO만)",
       "storage_rules": "STAY 이름·주소·좌표는 우리 DB 값이라 BE가 routeSegments에 저장해 지난 약속 화면을 AI 재호출 없이 그림(장소 조회 API 없음, 11/13). KAKAO 구간의 path·landingUrl·시간·요금은 BE도 저장 금지, 전달만"
     },

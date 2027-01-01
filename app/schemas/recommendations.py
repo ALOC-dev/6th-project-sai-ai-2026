@@ -34,6 +34,8 @@ class StaySegment(CamelModel):
     arrive_at: datetime
     leave_at: datetime
     price: int = Field(description="1인 예상 비용(원). 뼈대 단계는 장소 priceMin")
+    hours_uncertain: bool = Field(default=False, description="영업시간이 확인 안 된 추정값이면 true")
+    price_uncertain: bool = Field(default=False, description="가격이 확인 안 된 추정값이면 true")
 
 
 class MoveSegment(CamelModel):
